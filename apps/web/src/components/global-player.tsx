@@ -247,7 +247,7 @@ export function GlobalPlayer({ locale }: { locale: 'en' | 'fa' }) {
     let active = true;
     setOfflineReady(false);
     setOfflineError('');
-    if (track) void isEpisodeAvailableOffline(track.audioUrl).then((ready) => { if (active) setOfflineReady(ready); }).catch(() => undefined);
+    if (track) void isEpisodeAvailableOffline(track.audioUrl, user?.id).then((ready) => { if (active) setOfflineReady(ready); }).catch(() => undefined);
     return () => { active = false; };
   }, [track?.id, track?.audioUrl]);
 
@@ -266,7 +266,7 @@ export function GlobalPlayer({ locale }: { locale: 'en' | 'fa' }) {
         ...(track.author !== undefined ? { author: track.author } : {}),
         ...(track.creatorName !== undefined ? { creatorName: track.creatorName } : {}),
         ...(track.durationSeconds !== undefined ? { durationSeconds: track.durationSeconds } : {})
-      }, (state) => setOfflineProgress(state.percent));
+      }, (state) => setOfflineProgress(state.percent), user?.id);
       setOfflineReady(true);
     } catch (cause) {
       setOfflineError(cause instanceof Error ? cause.message : 'Offline download failed.');

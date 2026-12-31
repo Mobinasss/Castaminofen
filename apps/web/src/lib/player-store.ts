@@ -636,7 +636,7 @@ export const usePlayerStore = create<PlayerState & PlayerActions>((set, get) => 
         error: null,
         duration: track.durationSeconds ?? get().duration
       });
-      const offlineAvailable = await isEpisodeAvailableOffline(track.audioUrl).catch(() => false);
+      const offlineAvailable = await isEpisodeAvailableOffline(track.audioUrl, useAuthStore.getState().user?.id).catch(() => false);
       if (generation !== loadGeneration || get().track?.id !== track.id) return;
       if (!offlineAvailable && typeof navigator !== 'undefined' && !navigator.onLine) {
         set({ status: 'error', error: 'This episode is not available as a complete offline download.' });
@@ -688,7 +688,7 @@ export const usePlayerStore = create<PlayerState & PlayerActions>((set, get) => 
 
     pendingResume = { generation, episodeId: track.id, seconds: restoredPosition };
     lastObservedTime.set(track.id, 0);
-    const offlineAvailable = await isEpisodeAvailableOffline(track.audioUrl).catch(() => false);
+    const offlineAvailable = await isEpisodeAvailableOffline(track.audioUrl, useAuthStore.getState().user?.id).catch(() => false);
     if (generation !== loadGeneration || get().track?.id !== track.id) return;
     el.pause();
     // A cached CORS response is replayed by the service worker for an anonymous media request.

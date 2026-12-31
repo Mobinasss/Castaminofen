@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { downloadEpisodeOffline, getOfflineAudioUrl } from './offline-audio';
+import { deduplicateOfflineEpisodes, downloadEpisodeOffline, getOfflineAudioUrl, listValidOfflineEpisodes } from './offline-audio';
 
 describe('offline audio routing', () => {
   it('uses a same-origin service-worker route for cached remote audio', () => {
@@ -58,6 +58,10 @@ describe('offline audio routing', () => {
           }
         }
       });
+      Object.defineProperty(globalThis, 'window', {
+        configurable: true,
+        value: { setTimeout, clearTimeout, dispatchEvent: vi.fn() }
+      });
       const episode = {
         id: 'episode-1',
         title: 'Episode',
@@ -70,6 +74,32 @@ describe('offline audio routing', () => {
       await Promise.all([first, second]);
       expect(postMessage).toHaveBeenCalledTimes(1);
       vi.unstubAllEnvs();
+    });
+  });
+
+  describe('offline index recovery', () => {
+    it('throws on corrupt JSON instead of silently deleting cache entries', async () => {
+      Object.defineProperty(globalThis, 'localStorage', {
+        configurable: true,
+        value: { getItem: () => '{bad json', setItem: vi.fn() }
+      });
+      await expect(listValidOfflineEpisodes('user-a')).rejects.toThrow();
+    });
+
+    it('deduplicates duplicate valid index entries', () => {
+      const url = 'https://audio.example.test/duplicate.wav';
+      const entry = {
+        id: 'episode-1',
+        title: 'Episode',
+        podcastTitle: 'Podcast',
+        podcastSlug: 'podcast',
+        audioUrl: url,
+        complete: true,
+        byteSize: 10,
+        savedAt: '2026-01-01T00:00:00.000Z',
+        ownerId: 'user-a'
+      };
+      expect(deduplicateOfflineEpisodes([entry, entry])).toHaveLength(1);
     });
   });
 });

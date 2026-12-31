@@ -17,13 +17,36 @@ export type OfflineEpisode = {
   complete?: boolean;
   byteSize?: number | null;
   savedAt: string;
+  ownerId?: string | undefined;
 };
 
-function readIndex(): OfflineEpisode[] {
+export function deduplicateOfflineEpisodes(entries: OfflineEpisode[]): OfflineEpisode[] {
+  const seen = new Set<string>();
+  return entries.filter((item) => {
+    if (seen.has(item.audioUrl)) return false;
+    seen.add(item.audioUrl);
+    return true;
+  });
+}
+
+function indexKey(ownerId?: string): string {
+  return ownerId ? `${OFFLINE_INDEX}.${ownerId}` : OFFLINE_INDEX;
+}
+
+function readRawIndex(ownerId?: string): unknown[] {
   if (typeof localStorage === 'undefined') return [];
   try {
-    const value = JSON.parse(localStorage.getItem(OFFLINE_INDEX) ?? '[]') as unknown;
-    return Array.isArray(value) ? value.filter((item): item is OfflineEpisode => Boolean(
+    const value = JSON.parse(localStorage.getItem(indexKey(ownerId)) ?? '[]') as unknown;
+    if (!Array.isArray(value)) throw new Error('Offline episode index has an invalid structure.');
+    return value;
+  } catch (error) {
+    console.error('[offline] Unable to read offline episode index.', error);
+    throw error;
+  }
+}
+
+function readIndex(ownerId?: string): OfflineEpisode[] {
+  return readRawIndex(ownerId).filter((item): item is OfflineEpisode => Boolean(
       item && typeof item === 'object'
       && typeof (item as OfflineEpisode).id === 'string'
       && typeof (item as OfflineEpisode).title === 'string'
@@ -31,8 +54,7 @@ function readIndex(): OfflineEpisode[] {
       && typeof (item as OfflineEpisode).podcastSlug === 'string'
       && typeof (item as OfflineEpisode).audioUrl === 'string'
       && typeof (item as OfflineEpisode).savedAt === 'string'
-    )) : [];
-  } catch { return []; }
+    ));
 }
 
 export type OfflineDownloadProgress = { loaded: number; total: number | null; percent: number | null };
@@ -40,15 +62,15 @@ export type OfflineDownloadProgress = { loaded: number; total: number | null; pe
 const downloadPromises = new Map<string, Promise<void>>();
 let indexWriteQueue: Promise<void> = Promise.resolve();
 
-function enqueueIndexWrite(mutator: (index: OfflineEpisode[]) => OfflineEpisode[]): Promise<void> {
+function enqueueIndexWrite(mutator: (index: OfflineEpisode[]) => OfflineEpisode[], ownerId?: string): Promise<void> {
   const task = indexWriteQueue.then(() => {
-    localStorage.setItem(OFFLINE_INDEX, JSON.stringify(mutator(readIndex())));
+    localStorage.setItem(indexKey(ownerId), JSON.stringify(mutator(readIndex(ownerId))));
   });
   indexWriteQueue = task.catch(() => undefined);
   return task;
 }
 
-export async function downloadEpisodeOffline(episode: Omit<OfflineEpisode, 'savedAt'>, onProgress?: (progress: OfflineDownloadProgress) => void): Promise<void> {
+export async function downloadEpisodeOffline(episode: Omit<OfflineEpisode, 'savedAt'>, onProgress?: (progress: OfflineDownloadProgress) => void, ownerId?: string): Promise<void> {
   const existing = downloadPromises.get(episode.audioUrl);
   if (existing) return existing;
   if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) {
@@ -81,9 +103,9 @@ export async function downloadEpisodeOffline(episode: Omit<OfflineEpisode, 'save
     await cache.delete(episode.audioUrl);
     throw new Error(INVALID_AUDIO_MESSAGE);
   }
-  const saved: OfflineEpisode = { ...episode, complete: true, byteSize: loaded, savedAt: new Date().toISOString() };
+  const saved: OfflineEpisode = { ...episode, complete: true, byteSize: loaded, savedAt: new Date().toISOString(), ownerId };
   try {
-    await enqueueIndexWrite((index) => [saved, ...index.filter((item) => item.id !== episode.id)]);
+    await enqueueIndexWrite((index) => [saved, ...index.filter((item) => item.id !== episode.id)], ownerId);
   } catch (error) {
     let cleanupError: unknown;
     try {
@@ -103,14 +125,14 @@ export async function downloadEpisodeOffline(episode: Omit<OfflineEpisode, 'save
   try { await task; } finally { if (downloadPromises.get(episode.audioUrl) === task) downloadPromises.delete(episode.audioUrl); }
 }
 
-export async function isEpisodeAvailableOffline(url: string): Promise<boolean> {
+export async function isEpisodeAvailableOffline(url: string, ownerId?: string): Promise<boolean> {
   if (typeof caches === 'undefined') return false;
   const cache = await caches.open(AUDIO_CACHE);
   const response = await cache.match(url);
   if (!response) return false;
   const headerSize = Number(response.headers.get('content-length') || 0);
   if (headerSize <= 0) return false;
-  const index = readIndex();
+  const index = readIndex(ownerId);
   const item = index.find((entry) => entry.audioUrl === url);
   if (!item) return false;
   if (item.complete !== true) return false;
@@ -146,16 +168,25 @@ async function verifyOfflineAudio(url: string): Promise<boolean> {
   });
 }
 
-export function listOfflineEpisodes(): OfflineEpisode[] {
-  return readIndex().filter((item) => item.complete === true);
+export function listOfflineEpisodes(ownerId?: string): OfflineEpisode[] {
+  return readIndex(ownerId).filter((item) => item.complete === true);
 }
 
-export async function listValidOfflineEpisodes(): Promise<OfflineEpisode[]> {
-  const entries = listOfflineEpisodes();
+export async function listValidOfflineEpisodes(ownerId?: string): Promise<OfflineEpisode[]> {
+  const rawEntries = readRawIndex(ownerId);
+  const entries = rawEntries.filter((item): item is OfflineEpisode => Boolean(
+    item && typeof item === 'object'
+    && typeof (item as OfflineEpisode).id === 'string'
+    && typeof (item as OfflineEpisode).title === 'string'
+    && typeof (item as OfflineEpisode).podcastTitle === 'string'
+    && typeof (item as OfflineEpisode).podcastSlug === 'string'
+    && typeof (item as OfflineEpisode).audioUrl === 'string'
+    && typeof (item as OfflineEpisode).savedAt === 'string'
+  )).filter((item) => item.complete === true);
   const valid = await Promise.all(entries.map(async (item) => (
-    await isEpisodeAvailableOffline(item.audioUrl).catch(() => false) ? item : null
+    await isEpisodeAvailableOffline(item.audioUrl, ownerId).catch(() => false) ? item : null
   )));
-  const validEntries = valid.filter((item): item is OfflineEpisode => Boolean(item));
+  const validEntries = deduplicateOfflineEpisodes(valid.filter((item): item is OfflineEpisode => Boolean(item)));
   const validUrls = new Set(validEntries.map((item) => item.audioUrl));
   const indexUrls = new Set(entries.map((item) => item.audioUrl));
   if (typeof caches !== 'undefined') {
@@ -163,11 +194,21 @@ export async function listValidOfflineEpisodes(): Promise<OfflineEpisode[]> {
     const keys = await cache.keys();
     await Promise.all(keys.map(async (request) => {
       const url = request.url;
-      if (!indexUrls.has(url) && !downloadPromises.has(url)) await cache.delete(request);
+      if (!indexUrls.has(url) && !downloadPromises.has(url)) {
+        const deleted = await cache.delete(request);
+        if (!deleted) throw new Error(`Unable to remove orphan offline cache entry: ${url}`);
+      }
     }));
   }
-  if (validUrls.size !== entries.length) {
-    await enqueueIndexWrite((index) => index.filter((item) => validUrls.has(item.audioUrl)));
+  if (validUrls.size !== entries.length || rawEntries.length !== entries.length) {
+    await enqueueIndexWrite((index) => {
+      const seen = new Set<string>();
+      return index.filter((item) => {
+        if (!validUrls.has(item.audioUrl) || seen.has(item.audioUrl)) return false;
+        seen.add(item.audioUrl);
+        return true;
+      });
+    }, ownerId);
   }
   return validEntries;
 }
@@ -176,11 +217,11 @@ export function getOfflineAudioUrl(url: string): string {
   return `${OFFLINE_AUDIO_ROUTE}?url=${encodeURIComponent(url)}`;
 }
 
-export async function removeOfflineEpisode(id: string, url: string): Promise<void> {
+export async function removeOfflineEpisode(id: string, url: string, ownerId?: string): Promise<void> {
   if (typeof caches !== 'undefined') {
     const cache = await caches.open(AUDIO_CACHE);
     await cache.delete(url);
   }
-  if (typeof localStorage !== 'undefined') await enqueueIndexWrite((index) => index.filter((item) => item.id !== id));
+  if (typeof localStorage !== 'undefined') await enqueueIndexWrite((index) => index.filter((item) => item.id !== id), ownerId);
   if (typeof window !== 'undefined') window.dispatchEvent(new Event('castaminofen:offline-updated'));
 }
