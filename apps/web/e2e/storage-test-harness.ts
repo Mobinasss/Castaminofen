@@ -9,59 +9,89 @@ export async function installWorkerCacheFailure(
 ) {
   await worker.evaluate(({ failure, failures, delayMs }) => {
     const state = (globalThis as typeof globalThis & {
-      __castaminofenHarness?: { originalOpen: CacheStorage['open']; remaining: number };
+      __castaminofenHarness?: {
+        originalOpen: CacheStorage['open'];
+        originalMethods: {
+          match: Cache['match'];
+          put: Cache['put'];
+          delete: Cache['delete'];
+          keys: Cache['keys'];
+        };
+      };
     }).__castaminofenHarness;
     const originalOpen = state?.originalOpen ?? caches.open.bind(caches);
-    const remaining = failures ?? 1;
+    const originalMethods = state?.originalMethods ?? {
+      match: Cache.prototype.match,
+      put: Cache.prototype.put,
+      delete: Cache.prototype.delete,
+      keys: Cache.prototype.keys
+    };
+    let remaining = failures ?? 1;
     (globalThis as typeof globalThis & {
-      __castaminofenHarness: { originalOpen: CacheStorage['open']; remaining: number };
-    }).__castaminofenHarness = { originalOpen, remaining };
+      __castaminofenHarness: {
+        originalOpen: CacheStorage['open'];
+        originalMethods: {
+          match: Cache['match'];
+          put: Cache['put'];
+          delete: Cache['delete'];
+          keys: Cache['keys'];
+        };
+      };
+    }).__castaminofenHarness = { originalOpen, originalMethods };
     const delayed = async () => delayMs ? new Promise((resolve) => setTimeout(resolve, delayMs)) : undefined;
     caches.open = (async (name: string) => {
       if (failure === 'open' && remaining > 0) {
-        (globalThis as typeof globalThis & { __castaminofenHarness: { remaining: number } }).__castaminofenHarness.remaining -= 1;
+        remaining -= 1;
         throw new DOMException('Controlled cache open failure', 'QuotaExceededError');
       }
-      const cache = await originalOpen(name);
-      const originalMatch = cache.match.bind(cache);
-      const originalPut = cache.put.bind(cache);
-      const originalDelete = cache.delete.bind(cache);
-      const originalKeys = cache.keys.bind(cache);
-      const fail = async () => {
-        await delayed();
-        const harness = (globalThis as typeof globalThis & { __castaminofenHarness: { remaining: number } }).__castaminofenHarness;
-        if (harness.remaining > 0) {
-          harness.remaining -= 1;
-          throw new DOMException(`Controlled cache ${failure} failure`, 'QuotaExceededError');
-        }
-      };
-      cache.match = (async (...args: Parameters<Cache['match']>) => {
-        if (failure === 'match') await fail();
-        return originalMatch(...args);
-      }) as Cache['match'];
-      cache.put = (async (...args: Parameters<Cache['put']>) => {
-        if (failure === 'put') await fail();
-        return originalPut(...args);
-      }) as Cache['put'];
-      cache.delete = (async (...args: Parameters<Cache['delete']>) => {
-        if (failure === 'delete') await fail();
-        return originalDelete(...args);
-      }) as Cache['delete'];
-      cache.keys = (async (...args: Parameters<Cache['keys']>) => {
-        if (failure === 'keys') await fail();
-        return originalKeys(...args);
-      }) as Cache['keys'];
-      return cache;
+      return originalOpen(name);
     }) as CacheStorage['open'];
+    const fail = async () => {
+      await delayed();
+      if (remaining > 0) {
+        remaining -= 1;
+        throw new DOMException(`Controlled cache ${failure} failure`, 'QuotaExceededError');
+      }
+    };
+    Cache.prototype.match = (async function (this: Cache, ...args: Parameters<Cache['match']>) {
+      if (failure === 'match') await fail();
+      return originalMethods.match.apply(this, args);
+    }) as Cache['match'];
+    Cache.prototype.put = (async function (this: Cache, ...args: Parameters<Cache['put']>) {
+      if (failure === 'put') await fail();
+      return originalMethods.put.apply(this, args);
+    }) as Cache['put'];
+    Cache.prototype.delete = (async function (this: Cache, ...args: Parameters<Cache['delete']>) {
+      if (failure === 'delete') await fail();
+      return originalMethods.delete.apply(this, args);
+    }) as Cache['delete'];
+    Cache.prototype.keys = (async function (this: Cache, ...args: Parameters<Cache['keys']>) {
+      if (failure === 'keys') await fail();
+      return originalMethods.keys.apply(this, args);
+    }) as Cache['keys'];
   }, { failure, failures: options.failures ?? 1, delayMs: options.delayMs ?? 0 });
 }
 
 export async function restoreWorkerCacheFailure(worker: Worker) {
   await worker.evaluate(() => {
     const harness = (globalThis as typeof globalThis & {
-      __castaminofenHarness?: { originalOpen: CacheStorage['open'] };
+      __castaminofenHarness?: {
+        originalOpen: CacheStorage['open'];
+        originalMethods: {
+          match: Cache['match'];
+          put: Cache['put'];
+          delete: Cache['delete'];
+          keys: Cache['keys'];
+        };
+      };
     }).__castaminofenHarness;
-    if (harness) caches.open = harness.originalOpen;
+    if (!harness) return;
+    caches.open = harness.originalOpen;
+    Cache.prototype.match = harness.originalMethods.match;
+    Cache.prototype.put = harness.originalMethods.put;
+    Cache.prototype.delete = harness.originalMethods.delete;
+    Cache.prototype.keys = harness.originalMethods.keys;
+    delete (globalThis as typeof globalThis & { __castaminofenHarness?: unknown }).__castaminofenHarness;
   });
 }
 
@@ -74,15 +104,15 @@ export async function installPageStorageFailure(
     const proto = Storage.prototype;
     const key = `__castaminofen_${operation}`;
     const original = proto[operation] as (...args: string[]) => unknown;
-    const state = { remaining: failures ?? 1, original };
+    const state = { original };
+    let remaining = failures ?? 1;
     (globalThis as typeof globalThis & Record<string, unknown>)[key] = state;
     Object.defineProperty(proto, operation, {
       configurable: true,
       writable: true,
       value: function (this: Storage, ...args: string[]) {
-      const harness = (globalThis as typeof globalThis & Record<string, { remaining: number; original: (...args: string[]) => unknown }>)[key];
-      if (!harness || harness.remaining <= 0) return original.apply(this, args);
-      harness.remaining -= 1;
+      if (remaining <= 0) return original.apply(this, args);
+      remaining -= 1;
       if (delayMs) {
         const start = Date.now();
         while (Date.now() - start < delayMs) {}
