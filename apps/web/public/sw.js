@@ -5,6 +5,25 @@ const AUDIO_CACHE = 'castaminofen-audio-v1';
 const OFFLINE_URL = '/offline.html';
 const OFFLINE_ASSETS = [OFFLINE_URL, '/fa', '/brand/mascot.png', '/icon-192.png', '/icon-512.png'];
 const MAX_AUDIO_BYTES = 250 * 1024 * 1024;
+const parseRange = (value, size) => {
+  if (!value) return { kind: 'none' };
+  const match = /^bytes=(\d*)-(\d*)$/.exec(value);
+  if (!match || (!match[1] && !match[2])) return { kind: 'invalid' };
+  if (match[1] && match[2]) {
+    const start = Number(match[1]);
+    const end = Number(match[2]);
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end < start || start >= size) return { kind: 'invalid' };
+    return { kind: 'range', start, end: Math.min(end, size - 1) };
+  }
+  if (match[1]) {
+    const start = Number(match[1]);
+    if (!Number.isSafeInteger(start) || start < 0 || start >= size) return { kind: 'invalid' };
+    return { kind: 'range', start, end: size - 1 };
+  }
+  const suffix = Number(match[2]);
+  if (!Number.isSafeInteger(suffix) || suffix <= 0) return { kind: 'invalid' };
+  return { kind: 'range', start: Math.max(0, size - suffix), end: size - 1 };
+};
 const isValidAudioContentType = (value) => {
   const type = (value || '').split(';', 1)[0].trim().toLowerCase();
   return type.startsWith('audio/') || type === 'application/octet-stream';
@@ -29,6 +48,7 @@ self.addEventListener('message', (event) => {
     try {
       const url = new URL(data.url);
       if (!['https:', 'http:'].includes(url.protocol)) throw new Error('Invalid audio URL.');
+      if (url.username || url.password) throw new Error('Audio URLs containing credentials are not allowed.');
       let response;
       try { response = await fetch(url.toString(), { mode: 'cors', credentials: 'omit', cache: 'no-store' }); }
       catch { throw new Error('This audio host does not allow cross-origin downloads. Enable CORS on the audio host to use offline listening.'); }
@@ -87,13 +107,17 @@ self.addEventListener('fetch', (event) => {
       const cached = await cache.match(offlineUrl ?? request.url);
       if (cached) {
         const range = request.headers.get('range');
-        if (!range) return cached;
-        const match = /^bytes=(\d*)-(\d*)$/.exec(range);
         const size = Number(cached.headers.get('content-length') || 0);
-        if (!match || !size) return cached;
-        const start = match[1] ? Number(match[1]) : 0;
-        const end = match[2] ? Math.min(Number(match[2]), size - 1) : size - 1;
-        if (!Number.isFinite(start) || !Number.isFinite(end) || start > end || start >= size) return cached;
+        const parsed = parseRange(range, size);
+        if (parsed.kind === 'none') return cached;
+        if (parsed.kind === 'invalid' || !Number.isSafeInteger(size) || size <= 0) {
+          return new Response(null, {
+            status: 416,
+            statusText: 'Range Not Satisfiable',
+            headers: { 'content-range': `bytes */${size || 0}`, 'accept-ranges': 'bytes' }
+          });
+        }
+        const { start, end } = parsed;
         const blob = await cached.blob();
         const slice = blob.slice(start, end + 1);
         const headers = new Headers(cached.headers);
