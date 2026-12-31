@@ -64,6 +64,7 @@ export function AdminConsole({ locale }: { locale: Locale }) {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState('');
   const [navigationSettings, setNavigationSettings] = useState<NavigationSettings>(DEFAULT_NAVIGATION);
+  const [dashboardHeroEnabled, setDashboardHeroEnabled] = useState(true);
   const [componentSettings, setComponentSettings] = useState<ComponentSettings>(DEFAULT_COMPONENTS);
   const [discoveryHeroSettings, setDiscoveryHeroSettings] = useState<DiscoveryHeroSettings>(DEFAULT_DISCOVERY_HERO);
   const [homeHeroSettings, setHomeHeroSettings] = useState<HomeHeroSettings>(DEFAULT_HOME_HERO);
@@ -143,6 +144,8 @@ export function AdminConsole({ locale }: { locale: Locale }) {
         const savedComponents = settings.find((item) => item.key === 'ui.components')?.value;
         const savedHero = settings.find((item) => item.key === 'ui.discoveryHero')?.value;
         const savedHomeHero = settings.find((item) => item.key === 'ui.homeHero')?.value;
+        const savedDashboardHero = settings.find((item) => item.key === 'ui.dashboardHero')?.value;
+        setDashboardHeroEnabled(typeof savedDashboardHero === 'boolean' ? savedDashboardHero : true);
         if (saved && typeof saved === 'object' && !Array.isArray(saved)) {
           const value = saved as Partial<NavigationSettings>;
           setNavigationSettings({ guestMobile: Array.isArray(value.guestMobile) ? value.guestMobile : DEFAULT_NAVIGATION.guestMobile, memberMobile: Array.isArray(value.memberMobile) ? value.memberMobile : DEFAULT_NAVIGATION.memberMobile, memberDesktop: Array.isArray(value.memberDesktop) ? value.memberDesktop : DEFAULT_NAVIGATION.memberDesktop });
@@ -267,6 +270,7 @@ export function AdminConsole({ locale }: { locale: Locale }) {
       await authenticatedRequest('/admin/settings', { method: 'PATCH', body: JSON.stringify({ key: 'ui.components', value: componentSettings }) });
       await authenticatedRequest('/admin/settings', { method: 'PATCH', body: JSON.stringify({ key: 'ui.discoveryHero', value: discoveryHeroSettings }) });
       await authenticatedRequest('/admin/settings', { method: 'PATCH', body: JSON.stringify({ key: 'ui.homeHero', value: homeHeroSettings }) });
+      await authenticatedRequest('/admin/settings', { method: 'PATCH', body: JSON.stringify({ key: 'ui.dashboardHero', value: dashboardHeroEnabled }) });
       setNotice(t('navigationSettingsSavedRefresh'));
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : (t('couldNotSaveNavigation')));
@@ -393,6 +397,7 @@ export function AdminConsole({ locale }: { locale: Locale }) {
       <p className="admin-empty">{t('chooseWhichDestinationsAppear')}</p>
       {([['guestMobile', t('guestMobileMenu')], ['memberMobile', t('signedInMobileMenu')], ['memberDesktop', t('signedInDesktopSidebar')]] as [keyof NavigationSettings,string][]).map(([group,label]) => <div className="admin-navigation-group" key={group}><h3>{label}</h3><div className="admin-navigation-options">{NAV_ITEMS.filter(([id]) => group !== 'guestMobile' || ['home','explore','library','search'].includes(id)).map(([id,faLabel,enLabel]) => <label key={id}><input type="checkbox" checked={navigationSettings[group].includes(id)} onChange={() => toggleNavigationItem(group,id)} /> <span>{fa ? faLabel : enLabel}</span></label>)}</div></div>)}
       <div className="admin-navigation-group"><h3>{t('visibleInterfaceComponents')}</h3><div className="admin-navigation-options">{COMPONENT_ITEMS.map(([key,faLabel,enLabel]) => <label key={key}><input type="checkbox" checked={componentSettings[key]} onChange={() => setComponentSettings((current) => ({ ...current, [key]: !current[key] }))} /> <span>{fa ? faLabel : enLabel}</span></label>)}</div></div>
+      <div className="admin-navigation-group"><h3>{fa ? 'هیرو داشبورد حساب' : 'Account dashboard hero'}</h3><label><input type="checkbox" checked={dashboardHeroEnabled} onChange={(event) => setDashboardHeroEnabled(event.target.checked)} /> <span>{fa ? 'نمایش هیرو در صفحه داشبورد' : 'Show hero on dashboard page'}</span></label></div>
       <div className="admin-navigation-group"><h3>{t('discoveryPopularPodcastHero')}</h3><div className="admin-navigation-options"><label><input type="checkbox" checked={discoveryHeroSettings.enabled} onChange={() => setDiscoveryHeroSettings(s => ({ ...s, enabled: !s.enabled }))}/><span>{t('enableHeroCarousel')}</span></label></div><div className="discovery-admin-fields"><label>{t('numberOfSlides112')}<input type="number" min={1} max={12} value={discoveryHeroSettings.slideCount} onChange={e=>setDiscoveryHeroSettings(s=>({...s,slideCount:Math.max(1,Math.min(12,Number(e.target.value)||1))}))}/></label><label>{t('slideDurationMilliseconds')}<input type="number" min={3000} max={20000} step={500} value={discoveryHeroSettings.intervalMs} onChange={e=>setDiscoveryHeroSettings(s=>({...s,intervalMs:Math.max(3000,Math.min(20000,Number(e.target.value)||6000))}))}/></label><label>{t('customFeaturedPodcastSlug')}<input type="text" maxLength={120} value={discoveryHeroSettings.selectedPodcastSlug} onChange={e=>setDiscoveryHeroSettings(s=>({...s,selectedPodcastSlug:e.target.value.trim()}))} placeholder="podcast-slug"/></label></div><p className="admin-empty">{t('whenASlugIs')}</p></div>
       <div className="admin-navigation-group admin-home-hero-settings">
         <div className="admin-home-hero-heading"><div><span className="admin-kicker">HOME / HERO EXPERIENCE</span><h3>{t('homeHeroSettingsTitle')}</h3></div><span className="admin-home-hero-status">{homeHeroSettings.mode === 'billboard' ? t('billboardMode') : t('classicHeroMode')}</span></div>

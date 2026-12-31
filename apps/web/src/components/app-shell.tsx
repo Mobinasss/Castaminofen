@@ -98,7 +98,7 @@ export function AppShell({ locale, children }: { locale: string; children: React
             </Link>
           ))}
         </nav>
-        <nav className="side-nav mobile-nav" aria-label={t('mobileNavigation')}>
+        <nav className="side-nav mobile-nav" aria-label={t('mobileNavigation')} style={{ '--mobile-nav-count': mobileItems.length } as React.CSSProperties}>
           {mobileItems.map(({ id, href, label, icon: Icon, match }) => (
             <Link key={id} href={href} className={`nav-link${activeOf(match) ? ' active' : ''}`} aria-current={activeOf(match) ? 'page' : undefined}>
               <Icon size={19} /><span>{label}</span>

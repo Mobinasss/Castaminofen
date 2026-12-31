@@ -27,7 +27,7 @@ type Data = {
 type Locale = 'fa' | 'en';
 type Panel = 'listen' | 'library' | 'account';
 
-export function ListenerDashboard({ locale }: { locale: Locale }) {
+export function ListenerDashboard({ locale, dashboardHeroEnabled = true }: { locale: Locale; dashboardHeroEnabled?: boolean }) {
   const t = useTranslations('listenerDashboard');
   const fa = locale === 'fa';
   const ready = useAuthStore((s) => s.initialized);
@@ -68,11 +68,11 @@ export function ListenerDashboard({ locale }: { locale: Locale }) {
   ], [data, fa, hours, minutes]);
 
   if (!ready || loading) return <main className="listener-page premium-dashboard"><div className="dashboard-skeleton" aria-label={t('loadingDashboard')}><div /><div /><div /><div /></div></main>;
-  if (!user) return <main className="listener-page premium-dashboard"><section className="dashboard-hero"><span className="listener-eyebrow">CASTAMINOFEN / YOUR SPACE</span><h1>{t('yourListeningSpace')}</h1><p>{t('signInToAccess')}</p><Link className="listener-action" href={`/${locale}/login`}>{t('signIn')} <ArrowUpRight size={16} /></Link></section></main>;
+  if (!user) return <main className="listener-page premium-dashboard">{dashboardHeroEnabled ? <section className="dashboard-hero"><span className="listener-eyebrow">CASTAMINOFEN / YOUR SPACE</span><h1>{t('yourListeningSpace')}</h1><p>{t('signInToAccess')}</p><Link className="listener-action" href={`/${locale}/login`}>{t('signIn')} <ArrowUpRight size={16} /></Link></section> : null}</main>;
 
   return (
     <main className="listener-page premium-dashboard">
-      <header className="dashboard-hero">
+      {dashboardHeroEnabled ? <header className="dashboard-hero">
         <div className="dashboard-hero-copy">
           <span className="listener-eyebrow"><Sparkles size={13} /> {t('yourPersonalSpace')}</span>
           <h1>{t('welcomeBack', { name: user.profile?.displayName ?? t('listenerFallback') })}</h1>
@@ -89,7 +89,7 @@ export function ListenerDashboard({ locale }: { locale: Locale }) {
           </div>
           <span className="dashboard-art-caption">LISTEN<br />CLOSER</span>
         </div>
-      </header>
+      </header> : null}
 
       {error ? <div className="dashboard-alert" role="alert">{error}<button type="button" onClick={() => window.location.reload()}>{t('retry')}</button></div> : null}
 

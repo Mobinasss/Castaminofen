@@ -22,6 +22,7 @@ export class CatalogController {
   @Get('categories') categories() { return this.catalog.listCategories(); }
   @Get('search') searchAll(@Query('q') q = '') { return this.catalog.searchAll(q); }
   @Get('ui/navigation') uiNavigation() { return this.catalog.uiNavigation(); }
+  @Get('ui/dashboard-hero') dashboardHeroSetting() { return this.catalog.dashboardHeroSetting(); }
   @Get('ui/typography') typographySettings() { return this.catalog.typographySettings(); }
   @Get('home-hero') homeHero() { return this.catalog.homeHero(); }
   @Get('page-sections') pageSections() { return this.catalog.pageSections(); }

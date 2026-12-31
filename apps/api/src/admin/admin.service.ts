@@ -294,8 +294,12 @@ export class AdminService {
   async settings(userId: string) {
     const assignments = await this.prisma.userRole.findMany({ where: { userId, role: { scope: 'GLOBAL' } }, select: { role: { select: { key: true } } } });
     const roles = new Set(assignments.map((item) => item.role.key));
-    const isAdmin = roles.has('SUPER_ADMIN');
-    return this.prisma.platformSetting.findMany({ where: isAdmin ? {} : { key: 'ui.sectionHeading' }, orderBy: { key: 'asc' } });
+    const isSuperAdmin = roles.has('SUPER_ADMIN');
+    const isPlatformAdmin = roles.has('PLATFORM_ADMIN');
+    const where = isSuperAdmin ? {} : isPlatformAdmin
+      ? { key: { in: ['ui.sectionHeading', 'ui.pageSections', 'ui.typography', 'ui.dashboardHero'] } }
+      : { key: 'ui.sectionHeading' };
+    return this.prisma.platformSetting.findMany({ where, orderBy: { key: 'asc' } });
   }
   async socialFeatures() {
     return this.socialFeaturesService.allStatus();
@@ -391,7 +395,7 @@ export class AdminService {
       const grant = await this.prisma.platformSetting.findUnique({ where: { key: 'ui.sectionHeadingAccess' }, select: { value: true } });
       const allowedUserIds = Array.isArray(grant?.value) ? grant.value.filter((id): id is string => typeof id === 'string') : [];
       if (!['ui.sectionHeading', 'ui.pageSections'].includes(key) || !allowedUserIds.includes(actorId)) throw new ForbiddenException('You cannot update this platform setting');
-    } else if (roles.has('PLATFORM_ADMIN') && !roles.has('SUPER_ADMIN') && !['ui.sectionHeading', 'ui.pageSections', 'ui.typography'].includes(key) && !key.startsWith('social.') && key !== 'network.resilience.mode') {
+    } else if (roles.has('PLATFORM_ADMIN') && !roles.has('SUPER_ADMIN') && !['ui.sectionHeading', 'ui.pageSections', 'ui.typography', 'ui.dashboardHero'].includes(key) && !key.startsWith('social.') && key !== 'network.resilience.mode') {
       throw new ForbiddenException('Platform administrators can only update appearance settings');
     }
     if (key === 'ui.typography') value = validateTypographySettings(value);
