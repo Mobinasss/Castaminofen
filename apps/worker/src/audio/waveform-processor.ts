@@ -62,7 +62,10 @@ async function requestPinned(url: URL): Promise<IncomingMessage> {
       path: `${url.pathname}${url.search}`, method: 'GET',
       headers: { 'user-agent': 'Castaminofen-Waveform/1.0', accept: 'audio/*,application/octet-stream;q=0.9,*/*;q=0.1' },
       ...(isIP(hostname) ? {} : { servername: hostname }),
-      lookup: (_hostname, _options, callback) => callback(null, resolved.address, resolved.family)
+      lookup: (_hostname, options, callback) => {
+        if (options?.all) callback(null, [{ address: resolved.address, family: resolved.family }]);
+        else callback(null, resolved.address, resolved.family);
+      }
     }, (response) => resolve(response));
     request.setTimeout(DOWNLOAD_TIMEOUT_MS, () => request.destroy(new Error('Audio download timed out')));
     request.once('error', reject);

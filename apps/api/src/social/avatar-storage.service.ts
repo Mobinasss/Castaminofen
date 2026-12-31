@@ -144,7 +144,15 @@ export class AvatarStorageService {
       await tx.auditLog.create({ data: { actorUserId: userId, action: kind === 'cover' ? 'user.profile_cover_updated' : 'user.avatar_updated', targetType: 'user', targetId: userId } });
     });
     const previousKey = previous?.[field];
-    if (previousKey?.startsWith(expectedPrefix) && previousKey !== objectKey) await fetch(this.sign('DELETE', previousKey, 60)).catch(() => undefined);
+    if (previousKey?.startsWith(expectedPrefix) && previousKey !== objectKey) {
+      const deleteResponse = await fetch(this.sign('DELETE', previousKey, 60), {
+        method: 'DELETE',
+        signal: AbortSignal.timeout(8000),
+      });
+      if (!deleteResponse.ok) {
+        throw new ServiceUnavailableException(`Could not remove the previous profile image (HTTP ${deleteResponse.status})`);
+      }
+    }
     return { avatarUrl: this.sign('GET', objectKey, 900, undefined, undefined, true), avatarKey: objectKey };
   }
   async readPublicImage(key: string | null | undefined, kind: 'avatar' | 'cover' = 'avatar') {

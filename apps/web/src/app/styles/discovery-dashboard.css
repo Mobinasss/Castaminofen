@@ -64,7 +64,7 @@
   }
   .sidebar .mobile-nav {
     display: grid !important;
-    grid-template-columns: repeat(5, minmax(0, 1fr));
+    grid-template-columns: repeat(var(--mobile-nav-count, 5), minmax(0, 1fr));
     align-items: stretch;
     justify-content: stretch;
     width: 100%;

@@ -78,6 +78,11 @@ export class CatalogService {
     };
   }
 
+  async dashboardHeroSetting() {
+    const setting = await this.prisma.platformSetting.findUnique({ where: { key: 'ui.dashboardHero' }, select: { value: true } });
+    return { enabled: typeof setting?.value === 'boolean' ? setting.value : true };
+  }
+
   async typographySettings() {
     const setting = await this.prisma.platformSetting.findUnique({
       where: { key: 'ui.typography' },

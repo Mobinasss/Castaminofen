@@ -62,13 +62,22 @@ export type CatalogPlaylist = {
 };
 
 export async function catalogGet<T>(path: string, fallback: T, revalidateSeconds = 15): Promise<T> {
-  let response: Response;
-  try {
-    response = await fetch(`${API}${path}`, revalidateSeconds <= 0 ? { cache: 'no-store' } : { next: { revalidate: revalidateSeconds } });
-  } catch (error) {
-    // The public home page must remain renderable while the API is starting,
-    // temporarily unavailable, or unreachable from the web container.
-    console.warn(`[catalog] GET ${path} unavailable; using the page fallback. API=${API}`, error);
+  let response: Response | null = null;
+  let lastError: unknown;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      response = await fetch(`${API}${path}`, {
+        ...(revalidateSeconds <= 0 ? { cache: 'no-store' as const } : { next: { revalidate: revalidateSeconds } }),
+        signal: AbortSignal.timeout(5_000)
+      });
+      break;
+    } catch (error) {
+      lastError = error;
+      if (attempt === 0) await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+  }
+  if (!response) {
+    console.warn(`[catalog] GET ${path} unavailable; using the page fallback. API=${API}`, lastError);
     return fallback;
   }
   if (!response.ok) {

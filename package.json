@@ -33,6 +33,7 @@
     "admin:bootstrap": "pnpm --filter @castaminofen/api admin:bootstrap",
     "phase9:verify": "node scripts/verify-phase9.mjs",
     "phase10:verify": "node scripts/verify-phase10.mjs",
+    "acceptance:preflight": "node scripts/acceptance-preflight.mjs",
     "audio:verify": "node scripts/verify-audio-engine.mjs",
     "audio-experience:verify": "node scripts/verify-audio-experience.mjs",
     "audio-social:verify": "node scripts/verify-audio-social.mjs",

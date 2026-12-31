@@ -3,10 +3,12 @@ import { useState } from 'react';
 import { Check, Download } from 'lucide-react';
 import { downloadEpisodeOffline, isEpisodeAvailableOffline } from '@/lib/offline-audio';
 import { useTranslations } from 'next-intl';
+import { useAuthStore } from '@/lib/auth-store';
 
 const API = (process.env.NEXT_PUBLIC_API_BASE_URL ?? 'http://localhost:4000/api/v1').replace(/\/$/, '');
 export function OfflineDownloadButton({ episode }: { episode: { id: string; title: string; podcastTitle: string; podcastSlug: string; artworkUrl?: string | null; author?: string | null; durationSeconds?: number | null }; locale: 'fa' | 'en' }) {
   const t = useTranslations('offlineDownloadButton');
+  const user = useAuthStore((state) => state.user);
   
   const [busy, setBusy] = useState(false);
   const [ready, setReady] = useState(false);
@@ -21,8 +23,8 @@ export function OfflineDownloadButton({ episode }: { episode: { id: string; titl
       const body = await response.json() as { data?: { audioUrl?: string } };
       const audioUrl = body.data?.audioUrl;
       if (!audioUrl) throw new Error(t('audioIsNotAvailable'));
-      if (await isEpisodeAvailableOffline(audioUrl)) { setReady(true); return; }
-      await downloadEpisodeOffline({ ...episode, audioUrl }, (state) => setProgress(state.percent));
+      if (await isEpisodeAvailableOffline(audioUrl, user?.id)) { setReady(true); return; }
+      await downloadEpisodeOffline({ ...episode, audioUrl }, (state) => setProgress(state.percent), user?.id);
       setReady(true);
     } catch (e) { setError(e instanceof Error ? e.message : 'Download failed'); }
     finally { setBusy(false); setProgress(null); }

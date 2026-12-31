@@ -1,9 +1,11 @@
+import { browserOfflineStorageAdapter, createOfflineIndexStore, type OfflineIndexEntry } from './offline-index-store';
+
 const DOWNLOAD_TIMEOUT_MS = 15 * 60 * 1000;
 const AUDIO_CACHE = 'castaminofen-audio-v1';
-const OFFLINE_INDEX = 'castaminofen.offlineEpisodes';
 const OFFLINE_AUDIO_ROUTE = '/__offline_audio__';
+const INVALID_AUDIO_MESSAGE = 'The downloaded file is empty or cannot be decoded as audio.';
 
-export type OfflineEpisode = {
+export type OfflineEpisode = OfflineIndexEntry & {
   id: string;
   title: string;
   podcastTitle: string;
@@ -15,50 +17,33 @@ export type OfflineEpisode = {
   durationSeconds?: number | null;
   complete?: boolean;
   byteSize?: number | null;
-  savedAt: string;
 };
 
-function readIndex(): OfflineEpisode[] {
-  if (typeof localStorage === 'undefined') return [];
-  try {
-    const value = JSON.parse(localStorage.getItem(OFFLINE_INDEX) ?? '[]') as unknown;
-    return Array.isArray(value) ? value.filter((item): item is OfflineEpisode => Boolean(
-      item && typeof item === 'object'
-      && typeof (item as OfflineEpisode).id === 'string'
-      && typeof (item as OfflineEpisode).title === 'string'
-      && typeof (item as OfflineEpisode).podcastTitle === 'string'
-      && typeof (item as OfflineEpisode).podcastSlug === 'string'
-      && typeof (item as OfflineEpisode).audioUrl === 'string'
-      && typeof (item as OfflineEpisode).savedAt === 'string'
-    )) : [];
-  } catch { return []; }
+const offlineIndexStore = createOfflineIndexStore<OfflineEpisode>(browserOfflineStorageAdapter);
+
+export function deduplicateOfflineEpisodes(entries: OfflineEpisode[]): OfflineEpisode[] {
+  const seen = new Set<string>();
+  return entries.filter((item) => {
+    if (seen.has(item.audioUrl)) return false;
+    seen.add(item.audioUrl);
+    return true;
+  });
 }
 
 export type OfflineDownloadProgress = { loaded: number; total: number | null; percent: number | null };
 
 const downloadPromises = new Map<string, Promise<void>>();
-let indexWriteQueue: Promise<void> = Promise.resolve();
-
-function enqueueIndexWrite(mutator: (index: OfflineEpisode[]) => OfflineEpisode[]): Promise<void> {
-  const task = indexWriteQueue.then(() => {
-    localStorage.setItem(OFFLINE_INDEX, JSON.stringify(mutator(readIndex())));
-  });
-  indexWriteQueue = task.catch(() => undefined);
-  return task;
-}
-
-export async function downloadEpisodeOffline(episode: Omit<OfflineEpisode, 'savedAt'>, onProgress?: (progress: OfflineDownloadProgress) => void): Promise<void> {
+export async function downloadEpisodeOffline(episode: Omit<OfflineEpisode, 'savedAt'>, onProgress?: (progress: OfflineDownloadProgress) => void, ownerId?: string): Promise<void> {
   const existing = downloadPromises.get(episode.audioUrl);
   if (existing) return existing;
   if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) {
     throw new Error('Offline downloads require an installed PWA-capable browser.');
   }
   if (process.env.NODE_ENV !== 'production') throw new Error('Offline downloads are available in the production PWA build.');
+  const task = (async () => {
   const registration = await navigator.serviceWorker.ready;
   const worker = registration.active ?? navigator.serviceWorker.controller;
   if (!worker) throw new Error('Offline service worker is not active. Reload the app and try again.');
-
-  const task = (async () => {
   const loaded = await new Promise<number>((resolve, reject) => {
     const channel = new MessageChannel();
     const timeout = window.setTimeout(() => {
@@ -75,15 +60,27 @@ export async function downloadEpisodeOffline(episode: Omit<OfflineEpisode, 'save
     worker.postMessage({ type: 'CACHE_AUDIO', url: episode.audioUrl }, [channel.port2]);
   });
 
-  const saved: OfflineEpisode = { ...episode, complete: true, byteSize: loaded, savedAt: new Date().toISOString() };
-  try {
-    await enqueueIndexWrite((index) => [saved, ...index.filter((item) => item.id !== episode.id)]);
-  } catch (error) {
+  const valid = await verifyOfflineAudio(episode.audioUrl);
+  if (!valid) {
     const cache = await caches.open(AUDIO_CACHE);
     await cache.delete(episode.audioUrl);
-    throw new Error(error instanceof Error && /quota|storage/i.test(error.message)
+    throw new Error(INVALID_AUDIO_MESSAGE);
+  }
+  const saved: OfflineEpisode = { ...episode, complete: true, byteSize: loaded, savedAt: new Date().toISOString(), ownerId };
+  try {
+    await offlineIndexStore.enqueueIndexWrite((index) => [saved, ...index.filter((item) => item.id !== episode.id)], ownerId);
+  } catch (error) {
+    let cleanupError: unknown;
+    try {
+      const cache = await caches.open(AUDIO_CACHE);
+      await cache.delete(episode.audioUrl);
+    } catch (cause) {
+      cleanupError = cause;
+    }
+    const message = error instanceof Error && /quota|storage/i.test(error.message)
       ? 'Device storage is full. Remove an offline download and try again.'
-      : 'Unable to save the offline episode index.');
+      : 'Unable to save the offline episode index.';
+    throw new Error(cleanupError ? `${message} Cache cleanup also failed.` : message);
   }
   window.dispatchEvent(new Event('castaminofen:offline-updated'));
   })();
@@ -91,14 +88,14 @@ export async function downloadEpisodeOffline(episode: Omit<OfflineEpisode, 'save
   try { await task; } finally { if (downloadPromises.get(episode.audioUrl) === task) downloadPromises.delete(episode.audioUrl); }
 }
 
-export async function isEpisodeAvailableOffline(url: string): Promise<boolean> {
+export async function isEpisodeAvailableOffline(url: string, ownerId?: string): Promise<boolean> {
   if (typeof caches === 'undefined') return false;
   const cache = await caches.open(AUDIO_CACHE);
   const response = await cache.match(url);
   if (!response) return false;
   const headerSize = Number(response.headers.get('content-length') || 0);
   if (headerSize <= 0) return false;
-  const index = readIndex();
+  const index = offlineIndexStore.readIndex(ownerId);
   const item = index.find((entry) => entry.audioUrl === url);
   if (!item) return false;
   if (item.complete !== true) return false;
@@ -134,26 +131,60 @@ async function verifyOfflineAudio(url: string): Promise<boolean> {
   });
 }
 
-export function listOfflineEpisodes(): OfflineEpisode[] {
-  return readIndex().filter((item) => item.complete === true);
+export function listOfflineEpisodes(ownerId?: string): OfflineEpisode[] {
+  return offlineIndexStore.readIndex(ownerId).filter((item) => item.complete === true);
 }
 
-export async function listValidOfflineEpisodes(): Promise<OfflineEpisode[]> {
-  const entries = await Promise.all(listOfflineEpisodes().map(async (item) => (
-    await isEpisodeAvailableOffline(item.audioUrl).catch(() => false) ? item : null
+export async function listValidOfflineEpisodes(ownerId?: string): Promise<OfflineEpisode[]> {
+  const rawEntries = offlineIndexStore.readRawIndex(ownerId);
+  const entries = rawEntries.filter((item): item is OfflineEpisode => Boolean(
+    item && typeof item === 'object'
+    && typeof (item as OfflineEpisode).id === 'string'
+    && typeof (item as OfflineEpisode).title === 'string'
+    && typeof (item as OfflineEpisode).podcastTitle === 'string'
+    && typeof (item as OfflineEpisode).podcastSlug === 'string'
+    && typeof (item as OfflineEpisode).audioUrl === 'string'
+    && typeof (item as OfflineEpisode).savedAt === 'string'
+  )).filter((item) => item.complete === true);
+  const valid = await Promise.all(entries.map(async (item) => (
+    await isEpisodeAvailableOffline(item.audioUrl, ownerId).catch(() => false) ? item : null
   )));
-  return entries.filter((item): item is OfflineEpisode => Boolean(item));
+  const validEntries = deduplicateOfflineEpisodes(valid.filter((item): item is OfflineEpisode => Boolean(item)));
+  const validUrls = new Set(validEntries.map((item) => item.audioUrl));
+  const indexUrls = new Set(entries.map((item) => item.audioUrl));
+  if (typeof caches !== 'undefined') {
+    const cache = await caches.open(AUDIO_CACHE);
+    const keys = await cache.keys();
+    await Promise.all(keys.map(async (request) => {
+      const url = request.url;
+      if (!indexUrls.has(url) && !downloadPromises.has(url)) {
+        const deleted = await cache.delete(request);
+        if (!deleted) throw new Error(`Unable to remove orphan offline cache entry: ${url}`);
+      }
+    }));
+  }
+  if (validUrls.size !== entries.length || rawEntries.length !== entries.length) {
+    await offlineIndexStore.enqueueIndexWrite((index) => {
+      const seen = new Set<string>();
+      return index.filter((item) => {
+        if (!validUrls.has(item.audioUrl) || seen.has(item.audioUrl)) return false;
+        seen.add(item.audioUrl);
+        return true;
+      });
+    }, ownerId);
+  }
+  return validEntries;
 }
 
 export function getOfflineAudioUrl(url: string): string {
   return `${OFFLINE_AUDIO_ROUTE}?url=${encodeURIComponent(url)}`;
 }
 
-export async function removeOfflineEpisode(id: string, url: string): Promise<void> {
+export async function removeOfflineEpisode(id: string, url: string, ownerId?: string): Promise<void> {
   if (typeof caches !== 'undefined') {
     const cache = await caches.open(AUDIO_CACHE);
     await cache.delete(url);
   }
-  if (typeof localStorage !== 'undefined') await enqueueIndexWrite((index) => index.filter((item) => item.id !== id));
+  await offlineIndexStore.enqueueIndexWrite((index) => index.filter((item) => item.id !== id), ownerId);
   if (typeof window !== 'undefined') window.dispatchEvent(new Event('castaminofen:offline-updated'));
 }

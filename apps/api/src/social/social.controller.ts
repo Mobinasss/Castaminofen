@@ -1,5 +1,5 @@
 import { Inject, Body, Controller, Delete, Get, Param, Patch, Post, Put, Query, Req, Res, UseGuards } from '@nestjs/common';
-import { ApiExtraModels, ApiBearerAuth, ApiTags } from '@nestjs/swagger';
+import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import type { Response } from 'express';
 import type { AuthenticatedRequest } from '../common/guards/access-token.guard';
 import { AccessTokenGuard } from '../common/guards/access-token.guard';
@@ -10,7 +10,6 @@ import { Throttle } from '@nestjs/throttler';
 import { RequireSocialFeature } from '../common/decorators/require-social-feature.decorator';
 import { SocialFeatureService } from './social-feature.service';
 
-@ApiExtraModels(CreateAvatarUploadDto, ConfirmAvatarUploadDto, UpdateInterestsDto, CreateCommentDto, CreateDiscussionDto, CreateDiscussionReplyDto, CreateReportDto, UpdateCommentDto, UpdatePrivacyDto, CreateSocialPostDto, UpdateSocialPostDto, CreateSocialPostCommentDto, SetEpisodeReactionDto, RepostSocialPostDto, SetPostCommentReactionDto)
 @ApiTags('Social') @ApiBearerAuth() @UseGuards(AccessTokenGuard) @Controller('social')
 export class SocialController {
   constructor(@Inject(SocialService) private readonly social: SocialService, @Inject(AvatarStorageService) private readonly avatars: AvatarStorageService) {}
