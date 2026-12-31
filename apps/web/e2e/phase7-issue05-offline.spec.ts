@@ -84,16 +84,17 @@ test('Issue 05 real two-episode offline download, restart and playback', async (
   }
 
   await page.goto('/fa/library');
-  await expect(page.locator('.library-media-card').filter({ hasText: 'Acceptance Episode 1' })).toBeVisible();
-  await expect(page.locator('.library-media-card').filter({ hasText: 'Acceptance Episode 2' })).toBeVisible();
+  const offlineSection = page.locator('#offline-downloads');
+  await expect(offlineSection.locator('.library-media-card').filter({ hasText: 'Acceptance Episode 1' })).toBeVisible();
+  await expect(offlineSection.locator('.library-media-card').filter({ hasText: 'Acceptance Episode 2' })).toBeVisible();
   await context.setOffline(true);
   await page.reload({ waitUntil: 'domcontentloaded' }).catch(() => undefined);
   await page.goto('/fa/library');
   await expect(page.locator('.offline-status-banner')).toContainText('شما آفلاین هستید');
-  await expect(page.locator('.library-media-card').filter({ hasText: 'Acceptance Episode 1' })).toBeVisible();
-  await expect(page.locator('.library-media-card').filter({ hasText: 'Acceptance Episode 2' })).toBeVisible();
+  await expect(offlineSection.locator('.library-media-card').filter({ hasText: 'Acceptance Episode 1' })).toBeVisible();
+  await expect(offlineSection.locator('.library-media-card').filter({ hasText: 'Acceptance Episode 2' })).toBeVisible();
 
-  await page.locator('.library-media-card-play').filter({ hasText: 'Acceptance Episode 1' }).click();
+  await offlineSection.locator('.library-media-card-play').filter({ hasText: 'Acceptance Episode 1' }).click();
   await page.getByRole('button', { name: 'باز کردن پخش‌کننده' }).click();
   await expect.poll(async () => (await playbackState(page)).currentTime).toBeGreaterThan(0);
   await page.locator('.player-expanded').getByRole('button', { name: 'مکث', exact: true }).click();
@@ -105,7 +106,7 @@ test('Issue 05 real two-episode offline download, restart and playback', async (
   await expect.poll(async () => (await playbackState(page)).currentTime).toBeGreaterThanOrEqual(10);
   await expect.poll(async () => (await playbackState(page)).currentTime).toBeLessThanOrEqual(12);
   await page.keyboard.press('Escape');
-  await page.locator('.library-media-card-play').filter({ hasText: 'Acceptance Episode 2' }).click();
+  await offlineSection.locator('.library-media-card-play').filter({ hasText: 'Acceptance Episode 2' }).click();
   await expect(page.getByRole('button', { name: 'باز کردن پخش‌کننده' }).filter({ hasText: 'Acceptance Episode 2' })).toBeVisible();
   await page.getByRole('button', { name: 'باز کردن پخش‌کننده' }).click();
   await expect.poll(async () => (await playbackState(page)).currentTime).toBeGreaterThan(0);
@@ -121,13 +122,13 @@ test('Issue 05 real two-episode offline download, restart and playback', async (
   await page.goto('/fa');
   await expect(page.locator('body')).not.toContainText('ورود به حساب');
   await page.goto('/fa/library');
-  await expect(page.locator('.library-media-card').filter({ hasText: 'Acceptance Episode 1' })).toBeVisible();
-  await expect(page.locator('.library-media-card').filter({ hasText: 'Acceptance Episode 2' })).toBeVisible();
-  await page.locator('.library-media-card-play').filter({ hasText: 'Acceptance Episode 1' }).click();
+  await expect(offlineSection.locator('.library-media-card').filter({ hasText: 'Acceptance Episode 1' })).toBeVisible();
+  await expect(offlineSection.locator('.library-media-card').filter({ hasText: 'Acceptance Episode 2' })).toBeVisible();
+  await offlineSection.locator('.library-media-card-play').filter({ hasText: 'Acceptance Episode 1' }).click();
   await page.getByRole('button', { name: 'باز کردن پخش‌کننده' }).click();
   await expect.poll(async () => (await playbackState(page)).currentTime).toBeGreaterThan(0);
   await page.keyboard.press('Escape');
-  await page.locator('.library-media-card-play').filter({ hasText: 'Acceptance Episode 2' }).click();
+  await offlineSection.locator('.library-media-card-play').filter({ hasText: 'Acceptance Episode 2' }).click();
   await expect(page.getByRole('button', { name: 'باز کردن پخش‌کننده' }).filter({ hasText: 'Acceptance Episode 2' })).toBeVisible();
   await page.getByRole('button', { name: 'باز کردن پخش‌کننده' }).click();
   await expect.poll(async () => (await playbackState(page)).currentTime).toBeGreaterThan(0);
