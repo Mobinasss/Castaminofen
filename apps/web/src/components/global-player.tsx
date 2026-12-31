@@ -180,6 +180,7 @@ export function GlobalPlayer({ locale }: { locale: 'en' | 'fa' }) {
   const muted = usePlayerStore((s) => s.muted);
   const sleepUntil = usePlayerStore((s) => s.sleepUntil);
   const sleepAtEnd = usePlayerStore((s) => s.sleepAtEnd);
+  const [mounted, setMounted] = useState(false);
   const [markers, setMarkers] = useState<Marker[]>([]);
   const [waveformPeaks, setWaveformPeaks] = useState<number[]>([]);
   const [waveformStatus, setWaveformStatus] = useState<'loading' | 'ready' | 'pending' | 'unavailable'>('loading');
@@ -188,6 +189,7 @@ export function GlobalPlayer({ locale }: { locale: 'en' | 'fa' }) {
   const [offlineProgress, setOfflineProgress] = useState<number | null>(null);
   const [offlineReady, setOfflineReady] = useState(false);
   const [offlineError, setOfflineError] = useState('');
+  useEffect(() => setMounted(true), []);
 
   useEffect(() => {
     if (user) void usePlayerStore.getState().syncCurrentProgress();
@@ -307,7 +309,7 @@ export function GlobalPlayer({ locale }: { locale: 'en' | 'fa' }) {
     return () => window.removeEventListener('keydown', onKey);
   }, [expanded]);
 
-  if (!track || dismissed) return null;
+  if (!mounted || !track || dismissed) return null;
 
 
 
@@ -417,7 +419,7 @@ export function GlobalPlayer({ locale }: { locale: 'en' | 'fa' }) {
                 <button type="button" className={`player-chip player-icon-only${queueOpen ? ' is-on' : ''}`} title={copy.queue} aria-label={copy.queue} onClick={() => usePlayerStore.getState().setQueueOpen(!queueOpen)}>
                   <ListMusic size={14} />
                 </button>
-                <button type="button" className={`player-chip player-icon-only player-download-ring${offlineReady ? ' is-on' : ''}`} title={copy.download} onClick={() => void saveOffline()} disabled={offlineBusy || offlineReady} aria-label={offlineBusy ? `${copy.download} ${offlineProgress ?? 0}%` : copy.download}>
+                <button type="button" className={`player-chip player-icon-only player-download-ring${offlineReady ? ' is-on' : ''}`} title={offlineReady ? copy.downloaded : copy.download} onClick={() => void saveOffline()} disabled={offlineBusy || offlineReady} aria-label={offlineBusy ? `${copy.download} ${offlineProgress ?? 0}%` : offlineReady ? copy.downloaded : copy.download}>
                   {offlineBusy ? <Download size={14} /> : offlineReady ? <Check size={14} /> : <Download size={14} />}
                   {offlineBusy ? <svg className={`player-download-ring-svg${offlineProgress === null ? ' is-indeterminate' : ''}`} viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10" pathLength="100" style={{ strokeDasharray: 100, strokeDashoffset: `${100 - (offlineProgress ?? 28)}` }} /></svg> : null}
                 </button>

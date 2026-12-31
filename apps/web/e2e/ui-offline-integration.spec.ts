@@ -48,11 +48,11 @@ test('real UI download to library offline playback and seek', async ({ page, con
   expect(cacheState.item?.savedAt).toBeTruthy();
 
   await page.goto('http://localhost:3000/fa/library');
-  await expect(page.getByText('Phase 3.2 Test Episode', { exact: true })).toBeVisible();
+  await expect(page.locator('.library-media-card').filter({ hasText: 'Phase 3.2 Test Episode' }).first()).toBeVisible();
   await context.setOffline(true);
   await page.reload();
   await expect(page.locator('.offline-status-banner')).toContainText('شما آفلاین هستید');
-  await expect(page.getByText('Phase 3.2 Test Episode', { exact: true })).toBeVisible();
+  await expect(page.locator('.library-media-card').filter({ hasText: 'Phase 3.2 Test Episode' }).first()).toBeVisible();
 
   const remoteRequests: string[] = [];
   page.on('request', (request) => {
@@ -67,6 +67,7 @@ test('real UI download to library offline playback and seek', async ({ page, con
   );
   expect(synthetic).toBe(true);
 
+  await page.getByRole('button', { name: 'باز کردن پخش‌کننده' }).click();
   await page.getByRole('button', { name: '۱۵ ثانیه جلو' }).click();
   await page.waitForTimeout(500);
   const currentTime = await page.evaluate(() => document.querySelector<HTMLElement>('.player-time')?.textContent ?? '');

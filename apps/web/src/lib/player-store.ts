@@ -636,6 +636,19 @@ export const usePlayerStore = create<PlayerState & PlayerActions>((set, get) => 
         error: null,
         duration: track.durationSeconds ?? get().duration
       });
+      const offlineAvailable = await isEpisodeAvailableOffline(track.audioUrl).catch(() => false);
+      if (generation !== loadGeneration || get().track?.id !== track.id) return;
+      if (!offlineAvailable && typeof navigator !== 'undefined' && !navigator.onLine) {
+        set({ status: 'error', error: 'This episode is not available as a complete offline download.' });
+        return;
+      }
+      const offlineUrl = offlineAvailable ? getOfflineAudioUrl(track.audioUrl) : track.audioUrl;
+      const expectedSource = typeof window !== 'undefined' ? new URL(offlineUrl, window.location.href).href : offlineUrl;
+      if (el.src !== expectedSource) {
+        el.crossOrigin = offlineAvailable ? 'anonymous' : null;
+        el.src = offlineUrl;
+        el.load();
+      }
       if (options?.startAtSeconds !== undefined && Number.isFinite(options.startAtSeconds) && options.startAtSeconds >= 0) {
         get().seek(options.startAtSeconds);
       }
