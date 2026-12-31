@@ -1,4 +1,9 @@
 import { expect, test, type Page } from '@playwright/test';
+import {
+  installWorkerFetchInstrumentation,
+  readWorkerFetchInstrumentation,
+  restoreWorkerFetchInstrumentation
+} from './storage-test-harness';
 
 const REMOTE = 'http://localhost:9000/audio-local/failure-injection.wav';
 const VALID_WAV = Buffer.from([
@@ -18,12 +23,14 @@ async function cacheAudio(page: Page, url: string) {
     const registration = await navigator.serviceWorker.ready;
     const worker = registration.active;
     if (!worker) throw new Error('No active worker');
-    return new Promise<{ ok?: boolean; error?: string; loaded?: number }>((resolve) => {
+    return new Promise<{ ok?: boolean; error?: string; loaded?: number; __states?: Array<Record<string, unknown>> }>((resolve) => {
       const channel = new MessageChannel();
+      const states: Array<Record<string, unknown>> = [];
       channel.port1.onmessage = (event) => {
-        if (event.data?.ok !== undefined || event.data?.error) resolve(event.data);
+        states.push(event.data);
+        if (typeof event.data?.ok === 'boolean') resolve({ ...event.data, __states: states });
       };
-      worker.postMessage({ type: 'CACHE_AUDIO', url: audioUrl }, [channel.port2]);
+      worker.postMessage({ type: 'CACHE_AUDIO', url: audioUrl, operationId: 'r01-network-retry' }, [channel.port2]);
     });
   }, url);
 }
@@ -78,9 +85,30 @@ test.describe('controlled offline download failures', () => {
       });
     });
     await ready(page);
+    const worker = context.serviceWorkers()[0];
+    if (!worker) throw new Error('No service worker');
+    await installWorkerFetchInstrumentation(worker);
+    try {
     const result = await cacheAudio(page, REMOTE);
+    const states = result.__states ?? [];
     expect(result.ok).toBe(true);
     expect(requests).toBe(2);
+    expect(states.some((state) => state.state === 'retry_wait' && state.attempt === 1)).toBe(true);
+    expect(states.some((state) => state.ok === true)).toBe(true);
+    const fetchLog = (await readWorkerFetchInstrumentation(worker)).filter((entry) => entry.url === REMOTE);
+    expect(fetchLog).toHaveLength(2);
+    expect(fetchLog[0]?.result).toBe('rejection');
+    expect(fetchLog[0]?.errorName).toBeTruthy();
+    expect(fetchLog[1]?.result).toBe('response');
+    expect(fetchLog[1]?.status).toBe(200);
+    const cached = await page.evaluate(async (url) => {
+      const response = await (await caches.open('castaminofen-audio-v1')).match(url);
+      return response ? Number(response.headers.get('content-length') || 0) : 0;
+    }, REMOTE);
+    expect(cached).toBe(VALID_WAV.length);
+    } finally {
+      await restoreWorkerFetchInstrumentation(worker);
+    }
   });
 
   for (const status of [403, 404, 500, 502, 503]) {

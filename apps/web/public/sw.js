@@ -42,7 +42,7 @@ const isRetryableNetworkError = (error) => error instanceof Error && (
   || /network|fetch|failed|load|connection|cors/i.test(error.message)
 );
 const wait = (delayMs) => new Promise((resolve) => setTimeout(resolve, delayMs));
-const fetchAudioWithRetry = async (url, port) => {
+const fetchAudioWithRetry = async (url, port, operationId) => {
   for (let attempt = 0; attempt <= AUDIO_RETRY_DELAYS_MS.length; attempt += 1) {
     if (cancelledAudioUrls.has(url)) throw new Error('Offline download cancelled.');
     const controller = new AbortController();
@@ -56,7 +56,7 @@ const fetchAudioWithRetry = async (url, port) => {
       });
       clearTimeout(timeout);
       if (RETRYABLE_HTTP_STATUSES.has(response.status) && attempt < AUDIO_RETRY_DELAYS_MS.length) {
-        postState(port, 'retry_wait', { attempt: attempt + 1, delayMs: AUDIO_RETRY_DELAYS_MS[attempt], status: response.status });
+        postState(port, 'retry_wait', { operationId, attempt: attempt + 1, delayMs: AUDIO_RETRY_DELAYS_MS[attempt], status: response.status });
         await wait(AUDIO_RETRY_DELAYS_MS[attempt]);
         continue;
       }
@@ -65,7 +65,7 @@ const fetchAudioWithRetry = async (url, port) => {
       clearTimeout(timeout);
       if (cancelledAudioUrls.has(url)) throw new Error('Offline download cancelled.');
       if (isRetryableNetworkError(error) && attempt < AUDIO_RETRY_DELAYS_MS.length) {
-        postState(port, 'retry_wait', { attempt: attempt + 1, delayMs: AUDIO_RETRY_DELAYS_MS[attempt], error: error.name });
+        postState(port, 'retry_wait', { operationId, attempt: attempt + 1, delayMs: AUDIO_RETRY_DELAYS_MS[attempt], error: error.name });
         await wait(AUDIO_RETRY_DELAYS_MS[attempt]);
         continue;
       }
@@ -74,17 +74,17 @@ const fetchAudioWithRetry = async (url, port) => {
   }
   throw new Error('Offline download retry limit reached.');
 };
-const downloadAudio = async (url, port) => {
-  postState(port, 'downloading');
+const downloadAudio = async (url, port, operationId) => {
+  postState(port, 'downloading', { operationId });
   let response;
   try {
-    response = await fetchAudioWithRetry(url, port);
+    response = await fetchAudioWithRetry(url, port, operationId);
   } catch (error) {
     if (error instanceof Error && error.message === 'Offline download cancelled.') throw error;
     throw new Error('This audio host does not allow cross-origin downloads. Enable CORS on the audio host to use offline listening.');
   }
   if (response.status !== 200) throw new Error(`Audio server must return a complete file (HTTP ${response.status}).`);
-  postState(port, 'validating');
+  postState(port, 'validating', { operationId });
   const length = Number(response.headers.get('content-length') || 0);
   if (!isValidAudioContentType(response.headers.get('content-type'))) throw new Error('Audio server returned an invalid content type.');
   if (length > MAX_AUDIO_BYTES) throw new Error('Episode exceeds the 250 MB offline download limit.');
@@ -116,7 +116,7 @@ const downloadAudio = async (url, port) => {
   headers.delete('transfer-encoding');
   headers.set('content-length', String(blob.size));
   const cachedResponse = new Response(blob, { status: response.status, statusText: response.statusText, headers });
-  postState(port, 'caching');
+  postState(port, 'caching', { operationId });
   const cache = await caches.open(AUDIO_CACHE);
   await cache.put(url, cachedResponse);
   return blob.size;
@@ -142,28 +142,30 @@ self.addEventListener('message', (event) => {
     return;
   }
   if (data.type !== 'CACHE_AUDIO') return;
+  const operationId = typeof data.operationId === 'string' ? data.operationId : undefined;
   event.waitUntil((async () => {
+    let normalizedKey;
     try {
       const url = new URL(data.url);
       if (!['https:', 'http:'].includes(url.protocol)) throw new Error('Invalid audio URL.');
       if (url.username || url.password) throw new Error('Audio URLs containing credentials are not allowed.');
       const key = url.toString();
+      normalizedKey = key;
       cancelledAudioUrls.delete(key);
       let task = audioDownloads.get(key);
       if (!task) {
-        task = downloadAudio(key, port);
+        task = downloadAudio(key, port, operationId);
         audioDownloads.set(key, task);
       }
       const loaded = await task;
-      port.postMessage({ ok: true, loaded, total: loaded });
+      port.postMessage({ ok: true, operationId, loaded, total: loaded });
     } catch (error) {
       const message = error instanceof Error && /quota|storage/i.test(error.name + error.message)
         ? 'Device storage is full. Remove an offline download and try again.'
         : error instanceof Error ? error.message : 'Offline download failed.';
-      port.postMessage({ ok: false, error: message, state: error instanceof Error && error.message === 'Offline download cancelled.' ? 'cancelled' : 'failed' });
+      port.postMessage({ ok: false, operationId, error: message, state: error instanceof Error && error.message === 'Offline download cancelled.' ? 'cancelled' : 'failed' });
     } finally {
-      const key = data.url;
-      if (audioDownloads.get(key)?.then) audioDownloads.delete(key);
+      if (normalizedKey && audioDownloads.get(normalizedKey)?.then) audioDownloads.delete(normalizedKey);
     }
   })());
 });

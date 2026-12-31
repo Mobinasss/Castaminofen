@@ -15,6 +15,17 @@ type PageHarnessState = {
   log: Array<{ operation: 'getItem' | 'setItem' | 'removeItem'; call: number; result: 'failure' | 'native' }>;
 };
 
+type WorkerFetchLogEntry = {
+  attempt: number;
+  url: string;
+  startMs: number;
+  result?: 'response' | 'rejection';
+  status?: number;
+  errorName?: string;
+  errorMessage?: string;
+  endMs?: number;
+};
+
 export async function installWorkerCacheFailure(
   worker: Worker,
   failure: CacheFailure,
@@ -94,11 +105,66 @@ export async function restoreWorkerCacheFailure(worker: Worker) {
       if (own) Object.defineProperty(caches, 'open', harness.originalOpenDescriptor);
       else delete (caches as unknown as Record<string, unknown>).open;
     }
+
     for (const operation of ['match', 'put', 'delete', 'keys'] as const) {
       const descriptor = harness.originalMethodDescriptors[operation];
       if (descriptor) Object.defineProperty(Cache.prototype, operation, descriptor);
     }
+
     delete root.__castaminofenWorkerHarness;
+  });
+}
+
+export async function installWorkerFetchInstrumentation(worker: Worker) {
+  await worker.evaluate(() => {
+    const root = globalThis as typeof globalThis & {
+      __castaminofenFetchInstrumentation?: {
+        originalFetch: typeof fetch;
+        log: WorkerFetchLogEntry[];
+      };
+    };
+    const originalFetch = globalThis.fetch;
+    const log: WorkerFetchLogEntry[] = [];
+    root.__castaminofenFetchInstrumentation = { originalFetch, log };
+    globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+      const attempt = log.length + 1;
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const entry: WorkerFetchLogEntry = { attempt, url, startMs: Date.now() };
+      log.push(entry);
+      try {
+        const response = await originalFetch.call(globalThis, input, init);
+        entry.result = 'response';
+        entry.status = response.status;
+        entry.endMs = Date.now();
+        return response;
+      } catch (error) {
+        entry.result = 'rejection';
+        entry.errorName = error instanceof Error ? error.name : typeof error;
+        entry.errorMessage = error instanceof Error ? error.message : String(error);
+        entry.endMs = Date.now();
+        throw error;
+      }
+    };
+  });
+}
+
+export async function readWorkerFetchInstrumentation(worker: Worker): Promise<WorkerFetchLogEntry[]> {
+  return worker.evaluate(() => {
+    const root = globalThis as typeof globalThis & {
+      __castaminofenFetchInstrumentation?: { log: WorkerFetchLogEntry[] };
+    };
+    return root.__castaminofenFetchInstrumentation?.log ?? [];
+  });
+}
+
+export async function restoreWorkerFetchInstrumentation(worker: Worker) {
+  await worker.evaluate(() => {
+    const root = globalThis as typeof globalThis & {
+      __castaminofenFetchInstrumentation?: { originalFetch: typeof fetch };
+    };
+    const instrumentation = root.__castaminofenFetchInstrumentation;
+    if (instrumentation) globalThis.fetch = instrumentation.originalFetch;
+    delete root.__castaminofenFetchInstrumentation;
   });
 }
 
