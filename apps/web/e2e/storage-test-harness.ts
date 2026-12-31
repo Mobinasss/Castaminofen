@@ -2,96 +2,103 @@ import type { Page, Worker } from '@playwright/test';
 
 export type CacheFailure = 'open' | 'match' | 'put' | 'delete' | 'keys';
 
+type WorkerHarnessState = {
+  originalOpenDescriptor?: PropertyDescriptor;
+  originalMethodDescriptors: Partial<Record<CacheFailure, PropertyDescriptor>>;
+  operationStates: Partial<Record<CacheFailure, { remaining: number; delayMs: number; errorName: string; errorMessage: string }>>;
+  log: Array<{ operation: CacheFailure; call: number; result: 'failure' | 'native' }>;
+};
+
+type PageHarnessState = {
+  originalDescriptors: Partial<Record<'getItem' | 'setItem' | 'removeItem', PropertyDescriptor>>;
+  operationStates: Partial<Record<'getItem' | 'setItem' | 'removeItem', { remaining: number; delayMs: number; errorName: string; errorMessage: string }>>;
+  log: Array<{ operation: 'getItem' | 'setItem' | 'removeItem'; call: number; result: 'failure' | 'native' }>;
+};
+
 export async function installWorkerCacheFailure(
   worker: Worker,
   failure: CacheFailure,
   options: { failures?: number; delayMs?: number } = {}
 ) {
   await worker.evaluate(({ failure, failures, delayMs }) => {
-    const state = (globalThis as typeof globalThis & {
-      __castaminofenHarness?: {
-        originalOpen: CacheStorage['open'];
-        originalMethods: {
-          match: Cache['match'];
-          put: Cache['put'];
-          delete: Cache['delete'];
-          keys: Cache['keys'];
-        };
-      };
-    }).__castaminofenHarness;
-    const originalOpen = state?.originalOpen ?? caches.open.bind(caches);
-    const originalMethods = state?.originalMethods ?? {
-      match: Cache.prototype.match,
-      put: Cache.prototype.put,
-      delete: Cache.prototype.delete,
-      keys: Cache.prototype.keys
+    const root = globalThis as typeof globalThis & { __castaminofenWorkerHarness?: WorkerHarnessState };
+    const state = root.__castaminofenWorkerHarness ?? {
+      originalMethodDescriptors: {},
+      operationStates: {},
+      log: []
     };
-    let remaining = failures ?? 1;
-    (globalThis as typeof globalThis & {
-      __castaminofenHarness: {
-        originalOpen: CacheStorage['open'];
-        originalMethods: {
-          match: Cache['match'];
-          put: Cache['put'];
-          delete: Cache['delete'];
-          keys: Cache['keys'];
-        };
-      };
-    }).__castaminofenHarness = { originalOpen, originalMethods };
-    const delayed = async () => delayMs ? new Promise((resolve) => setTimeout(resolve, delayMs)) : undefined;
-    caches.open = (async (name: string) => {
-      if (failure === 'open' && remaining > 0) {
-        remaining -= 1;
-        throw new DOMException('Controlled cache open failure', 'QuotaExceededError');
+    root.__castaminofenWorkerHarness = state;
+    const errorName = 'QuotaExceededError';
+    const errorMessage = `Controlled cache ${failure} failure`;
+    state.operationStates[failure] = { remaining: failures, delayMs, errorName, errorMessage };
+    const getCall = () => {
+      const operation = state.operationStates[failure];
+      const call = state.log.filter((entry) => entry.operation === failure).length + 1;
+      if (operation && operation.remaining > 0) {
+        operation.remaining -= 1;
+        state.log.push({ operation: failure, call, result: 'failure' });
+        return true;
       }
-      return originalOpen(name);
-    }) as CacheStorage['open'];
+      state.log.push({ operation: failure, call, result: 'native' });
+      return false;
+    };
     const fail = async () => {
-      await delayed();
-      if (remaining > 0) {
-        remaining -= 1;
-        throw new DOMException(`Controlled cache ${failure} failure`, 'QuotaExceededError');
-      }
+      const operation = state.operationStates[failure];
+      if (operation?.delayMs) await new Promise((resolve) => setTimeout(resolve, operation.delayMs));
+      if (getCall()) throw new DOMException(operation?.errorMessage ?? errorMessage, operation?.errorName ?? errorName);
     };
-    Cache.prototype.match = (async function (this: Cache, ...args: Parameters<Cache['match']>) {
-      if (failure === 'match') await fail();
-      return originalMethods.match.apply(this, args);
-    }) as Cache['match'];
-    Cache.prototype.put = (async function (this: Cache, ...args: Parameters<Cache['put']>) {
-      if (failure === 'put') await fail();
-      return originalMethods.put.apply(this, args);
-    }) as Cache['put'];
-    Cache.prototype.delete = (async function (this: Cache, ...args: Parameters<Cache['delete']>) {
-      if (failure === 'delete') await fail();
-      return originalMethods.delete.apply(this, args);
-    }) as Cache['delete'];
-    Cache.prototype.keys = (async function (this: Cache, ...args: Parameters<Cache['keys']>) {
-      if (failure === 'keys') await fail();
-      return originalMethods.keys.apply(this, args);
-    }) as Cache['keys'];
+    if (failure === 'open') {
+      if (!state.originalOpenDescriptor) state.originalOpenDescriptor = Object.getOwnPropertyDescriptor(caches, 'open') ?? {
+        configurable: true,
+        writable: true,
+        value: caches.open.bind(caches)
+      };
+      const original = state.originalOpenDescriptor.value as CacheStorage['open'];
+      Object.defineProperty(caches, 'open', {
+        configurable: true,
+        writable: true,
+        value: async (name: string) => {
+          const operation = state.operationStates.open;
+          if (operation?.delayMs) await new Promise((resolve) => setTimeout(resolve, operation.delayMs));
+          if (getCall()) throw new DOMException(operation?.errorMessage ?? errorMessage, operation?.errorName ?? errorName);
+          return original.call(caches, name);
+        }
+      });
+      return;
+    }
+    const descriptor = Object.getOwnPropertyDescriptor(Cache.prototype, failure);
+    if (!state.originalMethodDescriptors[failure]) state.originalMethodDescriptors[failure] = descriptor ?? {
+      configurable: true,
+      writable: true,
+      value: Cache.prototype[failure]
+    };
+    const original = state.originalMethodDescriptors[failure]?.value as (this: Cache, ...args: unknown[]) => unknown;
+    Object.defineProperty(Cache.prototype, failure, {
+      configurable: true,
+      writable: true,
+      value: async function (this: Cache, ...args: unknown[]) {
+        await fail();
+        return original.apply(this, args);
+      }
+    });
   }, { failure, failures: options.failures ?? 1, delayMs: options.delayMs ?? 0 });
 }
 
 export async function restoreWorkerCacheFailure(worker: Worker) {
   await worker.evaluate(() => {
-    const harness = (globalThis as typeof globalThis & {
-      __castaminofenHarness?: {
-        originalOpen: CacheStorage['open'];
-        originalMethods: {
-          match: Cache['match'];
-          put: Cache['put'];
-          delete: Cache['delete'];
-          keys: Cache['keys'];
-        };
-      };
-    }).__castaminofenHarness;
+    const root = globalThis as typeof globalThis & { __castaminofenWorkerHarness?: WorkerHarnessState };
+    const harness = root.__castaminofenWorkerHarness;
     if (!harness) return;
-    caches.open = harness.originalOpen;
-    Cache.prototype.match = harness.originalMethods.match;
-    Cache.prototype.put = harness.originalMethods.put;
-    Cache.prototype.delete = harness.originalMethods.delete;
-    Cache.prototype.keys = harness.originalMethods.keys;
-    delete (globalThis as typeof globalThis & { __castaminofenHarness?: unknown }).__castaminofenHarness;
+    if (harness.originalOpenDescriptor) {
+      const own = Object.getOwnPropertyDescriptor(caches, 'open');
+      if (own) Object.defineProperty(caches, 'open', harness.originalOpenDescriptor);
+      else delete (caches as unknown as Record<string, unknown>).open;
+    }
+    for (const operation of ['match', 'put', 'delete', 'keys'] as const) {
+      const descriptor = harness.originalMethodDescriptors[operation];
+      if (descriptor) Object.defineProperty(Cache.prototype, operation, descriptor);
+    }
+    delete root.__castaminofenWorkerHarness;
   });
 }
 
@@ -101,24 +108,40 @@ export async function installPageStorageFailure(
   options: { failures?: number; delayMs?: number; quota?: boolean } = {}
 ) {
   await page.evaluate(({ operation, failures, delayMs, quota }) => {
+    const root = globalThis as typeof globalThis & { __castaminofenPageHarness?: PageHarnessState };
+    const state = root.__castaminofenPageHarness ?? { originalDescriptors: {}, operationStates: {}, log: [] };
+    root.__castaminofenPageHarness = state;
     const proto = Storage.prototype;
-    const key = `__castaminofen_${operation}`;
-    const original = proto[operation] as (...args: string[]) => unknown;
-    const state = { original };
-    let remaining = failures ?? 1;
-    (globalThis as typeof globalThis & Record<string, unknown>)[key] = state;
+    const descriptor = Object.getOwnPropertyDescriptor(proto, operation);
+    if (!state.originalDescriptors[operation]) state.originalDescriptors[operation] = descriptor ?? {
+      configurable: true,
+      writable: true,
+      value: proto[operation]
+    };
+    const original = state.originalDescriptors[operation]?.value as (...args: string[]) => unknown;
+    state.operationStates[operation] = {
+      remaining: failures,
+      delayMs,
+      errorName: quota ? 'QuotaExceededError' : 'SecurityError',
+      errorMessage: quota ? 'Controlled quota failure' : `Controlled ${operation} failure`
+    };
     Object.defineProperty(proto, operation, {
       configurable: true,
       writable: true,
       value: function (this: Storage, ...args: string[]) {
-      if (remaining <= 0) return original.apply(this, args);
-      remaining -= 1;
-      if (delayMs) {
-        const start = Date.now();
-        while (Date.now() - start < delayMs) {}
-      }
-      if (quota) throw new DOMException('Controlled quota failure', 'QuotaExceededError');
-      throw new DOMException(`Controlled ${operation} failure`, 'SecurityError');
+        const operationState = state.operationStates[operation];
+        const call = state.log.filter((entry) => entry.operation === operation).length + 1;
+        if (operationState && operationState.remaining > 0) {
+          operationState.remaining -= 1;
+          state.log.push({ operation, call, result: 'failure' });
+          if (operationState.delayMs) {
+            const start = Date.now();
+            while (Date.now() - start < operationState.delayMs) {}
+          }
+          throw new DOMException(operationState.errorMessage, operationState.errorName);
+        }
+        state.log.push({ operation, call, result: 'native' });
+        return original.apply(this, args);
       }
     });
   }, { operation, failures: options.failures ?? 1, delayMs: options.delayMs ?? 0, quota: options.quota ?? false });
@@ -126,8 +149,14 @@ export async function installPageStorageFailure(
 
 export async function restorePageStorageFailure(page: Page, operation: 'getItem' | 'setItem' | 'removeItem') {
   await page.evaluate((operation) => {
-    const key = `__castaminofen_${operation}`;
-    const state = (globalThis as typeof globalThis & Record<string, { original: (...args: string[]) => unknown }>)[key];
-    if (state) Storage.prototype[operation] = state.original as Storage['getItem'];
+    const root = globalThis as typeof globalThis & { __castaminofenPageHarness?: PageHarnessState };
+    const state = root.__castaminofenPageHarness;
+    const descriptor = state?.originalDescriptors[operation];
+    if (descriptor) Object.defineProperty(Storage.prototype, operation, descriptor);
+    if (state) {
+      delete state.operationStates[operation];
+      delete state.originalDescriptors[operation];
+      if (Object.keys(state.operationStates).length === 0) delete root.__castaminofenPageHarness;
+    }
   }, operation);
 }
