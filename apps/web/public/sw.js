@@ -5,6 +5,10 @@ const AUDIO_CACHE = 'castaminofen-audio-v1';
 const OFFLINE_URL = '/offline.html';
 const OFFLINE_ASSETS = [OFFLINE_URL, '/fa', '/brand/mascot.png', '/icon-192.png', '/icon-512.png'];
 const MAX_AUDIO_BYTES = 250 * 1024 * 1024;
+const isValidAudioContentType = (value) => {
+  const type = (value || '').split(';', 1)[0].trim().toLowerCase();
+  return type.startsWith('audio/') || type === 'application/octet-stream';
+};
 const urlIsSameOrigin = (value) => { try { return new URL(value).origin === self.location.origin; } catch { return false; } };
 
 self.addEventListener('install', (event) => {
@@ -30,6 +34,7 @@ self.addEventListener('message', (event) => {
       catch { throw new Error('This audio host does not allow cross-origin downloads. Enable CORS on the audio host to use offline listening.'); }
       if (response.status !== 200) throw new Error(`Audio server must return a complete file (HTTP ${response.status}).`);
       const length = Number(response.headers.get('content-length') || 0);
+      if (!isValidAudioContentType(response.headers.get('content-type'))) throw new Error('Audio server returned an invalid content type.');
       if (length > MAX_AUDIO_BYTES) throw new Error('Episode exceeds the 250 MB offline download limit.');
       let blob;
       const total = length || null;
@@ -51,6 +56,8 @@ self.addEventListener('message', (event) => {
         port.postMessage({ loaded: blob.size, total: total || blob.size, percent: 99 });
       }
       if (blob.size > MAX_AUDIO_BYTES) throw new Error('Episode exceeds the 250 MB offline download limit.');
+      if (blob.size <= 0) throw new Error('Audio server returned an empty file.');
+      if (length > 0 && blob.size !== length) throw new Error(`Incomplete audio response (${blob.size} of ${length} bytes).`);
       const headers = new Headers(response.headers);
       headers.delete('content-encoding');
       headers.delete('content-length');

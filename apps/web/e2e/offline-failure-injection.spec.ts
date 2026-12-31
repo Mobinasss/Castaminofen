@@ -1,0 +1,97 @@
+import { expect, test, type Page } from '@playwright/test';
+
+const REMOTE = 'http://localhost:9000/audio-local/failure-injection.wav';
+
+async function ready(page: Page) {
+  await page.goto('/fa');
+  await page.evaluate(async () => { await navigator.serviceWorker.ready; });
+}
+
+async function cacheAudio(page: Page, url: string) {
+  return page.evaluate(async (audioUrl) => {
+    const registration = await navigator.serviceWorker.ready;
+    const worker = registration.active;
+    if (!worker) throw new Error('No active worker');
+    return new Promise<{ ok?: boolean; error?: string; loaded?: number }>((resolve) => {
+      const channel = new MessageChannel();
+      channel.port1.onmessage = (event) => {
+        if (event.data?.ok !== undefined || event.data?.error) resolve(event.data);
+      };
+      worker.postMessage({ type: 'CACHE_AUDIO', url: audioUrl }, [channel.port2]);
+    });
+  }, url);
+}
+
+test.describe('controlled offline download failures', () => {
+  for (const status of [403, 404, 500, 502, 503]) {
+    test(`HTTP ${status} rejects without caching`, async ({ page, context }) => {
+      await context.route(REMOTE, async (route) => {
+        await route.fulfill({
+          status,
+          headers: { 'content-type': 'audio/wav', 'access-control-allow-origin': '*' },
+          body: ''
+        });
+      });
+      await ready(page);
+      const result = await cacheAudio(page, REMOTE);
+      expect(result.ok).toBe(false);
+      expect(result.error).toContain(String(status));
+      const cached = await page.evaluate(async (url) => Boolean(await (await caches.open('castaminofen-audio-v1')).match(url)), REMOTE);
+      expect(cached).toBe(false);
+    });
+  }
+
+  test('empty response rejects without caching', async ({ page, context }) => {
+    await context.route(REMOTE, async (route) => {
+      await route.fulfill({
+        status: 200,
+        headers: { 'content-type': 'audio/wav', 'content-length': '0', 'access-control-allow-origin': '*' },
+        body: ''
+      });
+    });
+    await ready(page);
+    const result = await cacheAudio(page, REMOTE);
+    expect(result.ok).toBe(false);
+    expect(result.error).toContain('empty');
+  });
+
+  test('invalid content type rejects without caching', async ({ page, context }) => {
+    await context.route(REMOTE, async (route) => {
+      await route.fulfill({
+        status: 200,
+        headers: { 'content-type': 'text/html', 'content-length': '10', 'access-control-allow-origin': '*' },
+        body: 'not-audio'
+      });
+    });
+    await ready(page);
+    const result = await cacheAudio(page, REMOTE);
+    expect(result.ok).toBe(false);
+    expect(result.error).toContain('content type');
+  });
+
+  test('content-length mismatch rejects without caching', async ({ page, context }) => {
+    await context.route(REMOTE, async (route) => {
+      await route.fulfill({
+        status: 200,
+        headers: { 'content-type': 'audio/wav', 'content-length': '999', 'access-control-allow-origin': '*' },
+        body: Buffer.from('RIFF')
+      });
+    });
+    await ready(page);
+    const result = await cacheAudio(page, REMOTE);
+    expect(result.ok).toBe(false);
+    expect(result.error).toContain('Incomplete');
+  });
+
+  test('network interruption rejects and leaves no cache', async ({ page, context }) => {
+    await context.route(REMOTE, async (route) => {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      await route.abort('internetdisconnected');
+    });
+    await ready(page);
+    const result = await cacheAudio(page, REMOTE);
+    expect(result.ok).toBe(false);
+    const cached = await page.evaluate(async (url) => Boolean(await (await caches.open('castaminofen-audio-v1')).match(url)), REMOTE);
+    expect(cached).toBe(false);
+  });
+});

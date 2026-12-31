@@ -2,6 +2,7 @@ const DOWNLOAD_TIMEOUT_MS = 15 * 60 * 1000;
 const AUDIO_CACHE = 'castaminofen-audio-v1';
 const OFFLINE_INDEX = 'castaminofen.offlineEpisodes';
 const OFFLINE_AUDIO_ROUTE = '/__offline_audio__';
+const INVALID_AUDIO_MESSAGE = 'The downloaded file is empty or cannot be decoded as audio.';
 
 export type OfflineEpisode = {
   id: string;
@@ -54,11 +55,10 @@ export async function downloadEpisodeOffline(episode: Omit<OfflineEpisode, 'save
     throw new Error('Offline downloads require an installed PWA-capable browser.');
   }
   if (process.env.NODE_ENV !== 'production') throw new Error('Offline downloads are available in the production PWA build.');
+  const task = (async () => {
   const registration = await navigator.serviceWorker.ready;
   const worker = registration.active ?? navigator.serviceWorker.controller;
   if (!worker) throw new Error('Offline service worker is not active. Reload the app and try again.');
-
-  const task = (async () => {
   const loaded = await new Promise<number>((resolve, reject) => {
     const channel = new MessageChannel();
     const timeout = window.setTimeout(() => {
@@ -75,15 +75,27 @@ export async function downloadEpisodeOffline(episode: Omit<OfflineEpisode, 'save
     worker.postMessage({ type: 'CACHE_AUDIO', url: episode.audioUrl }, [channel.port2]);
   });
 
+  const valid = await verifyOfflineAudio(episode.audioUrl);
+  if (!valid) {
+    const cache = await caches.open(AUDIO_CACHE);
+    await cache.delete(episode.audioUrl);
+    throw new Error(INVALID_AUDIO_MESSAGE);
+  }
   const saved: OfflineEpisode = { ...episode, complete: true, byteSize: loaded, savedAt: new Date().toISOString() };
   try {
     await enqueueIndexWrite((index) => [saved, ...index.filter((item) => item.id !== episode.id)]);
   } catch (error) {
-    const cache = await caches.open(AUDIO_CACHE);
-    await cache.delete(episode.audioUrl);
-    throw new Error(error instanceof Error && /quota|storage/i.test(error.message)
+    let cleanupError: unknown;
+    try {
+      const cache = await caches.open(AUDIO_CACHE);
+      await cache.delete(episode.audioUrl);
+    } catch (cause) {
+      cleanupError = cause;
+    }
+    const message = error instanceof Error && /quota|storage/i.test(error.message)
       ? 'Device storage is full. Remove an offline download and try again.'
-      : 'Unable to save the offline episode index.');
+      : 'Unable to save the offline episode index.';
+    throw new Error(cleanupError ? `${message} Cache cleanup also failed.` : message);
   }
   window.dispatchEvent(new Event('castaminofen:offline-updated'));
   })();
@@ -139,10 +151,25 @@ export function listOfflineEpisodes(): OfflineEpisode[] {
 }
 
 export async function listValidOfflineEpisodes(): Promise<OfflineEpisode[]> {
-  const entries = await Promise.all(listOfflineEpisodes().map(async (item) => (
+  const entries = listOfflineEpisodes();
+  const valid = await Promise.all(entries.map(async (item) => (
     await isEpisodeAvailableOffline(item.audioUrl).catch(() => false) ? item : null
   )));
-  return entries.filter((item): item is OfflineEpisode => Boolean(item));
+  const validEntries = valid.filter((item): item is OfflineEpisode => Boolean(item));
+  const validUrls = new Set(validEntries.map((item) => item.audioUrl));
+  const indexUrls = new Set(entries.map((item) => item.audioUrl));
+  if (typeof caches !== 'undefined') {
+    const cache = await caches.open(AUDIO_CACHE);
+    const keys = await cache.keys();
+    await Promise.all(keys.map(async (request) => {
+      const url = request.url;
+      if (!indexUrls.has(url) && !downloadPromises.has(url)) await cache.delete(request);
+    }));
+  }
+  if (validUrls.size !== entries.length) {
+    await enqueueIndexWrite((index) => index.filter((item) => validUrls.has(item.audioUrl)));
+  }
+  return validEntries;
 }
 
 export function getOfflineAudioUrl(url: string): string {
