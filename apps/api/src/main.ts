@@ -97,7 +97,10 @@ async function bootstrap(): Promise<void> {
     .addBearerAuth()
     .build();
   // مستندات تعاملی API در Production به‌صورت عمومی منتشر نمی‌شوند.
-  if (process.env.NODE_ENV !== 'production' || process.env.ENABLE_PRODUCTION_API_DOCS === 'true') {
+  if (
+    (process.env.NODE_ENV !== 'production' && process.env.ENABLE_API_DOCS !== 'false')
+    || process.env.ENABLE_PRODUCTION_API_DOCS === 'true'
+  ) {
     SwaggerModule.setup('api/docs', app, SwaggerModule.createDocument(app, swaggerConfig), {
       jsonDocumentUrl: '/api/openapi.json', swaggerOptions: { persistAuthorization: false }
     });

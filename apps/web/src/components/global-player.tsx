@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import {
   ChevronDown,
   Check,
@@ -31,6 +31,7 @@ import { MediaMenu } from '@/components/media-menu';
 import { formatClock } from '@/lib/player-queue';
 import { usePlayerStore, type PlayerTrack } from '@/lib/player-store';
 import { useAuthStore } from '@/lib/auth-store';
+import { authenticatedRequest } from '@/lib/auth-api';
 import { downloadEpisodeOffline, isEpisodeAvailableOffline } from '@/lib/offline-audio';
 import { useTranslations } from 'next-intl';
 import { PodcastArtwork } from '@/components/podcast-artwork';
@@ -44,7 +45,9 @@ const playerCopy = {
     collapse: 'Collapse player', close: 'Close player', noWave: 'Playback progress',
     progress: 'Playback progress', shuffle: 'Shuffle', repeat: 'Repeat', speed: 'Playback speed',
     queue: 'Queue', sleep: 'Sleep timer', share: 'Share episode', comments: 'Comments',
-    mute: 'Mute', volume: 'Volume', download: 'Download for offline listening', downloaded: 'Available offline'
+    mute: 'Mute', volume: 'Volume', download: 'Download for offline listening', downloaded: 'Available offline',
+    noComments: 'No comments yet.', listener: 'Listener', signIn: 'Sign in to comment', submit: 'Comment at',
+    placeholder: 'What do you think about this moment?', retryWaveform: 'Retry waveform'
   },
   fa: {
     prev: 'قطعه قبلی', back15: '۱۵ ثانیه عقب', pause: 'مکث', play: 'پخش',
@@ -52,11 +55,20 @@ const playerCopy = {
     collapse: 'جمع کردن پخش‌کننده', close: 'بستن پخش‌کننده', noWave: 'میزان پیشرفت پخش',
     progress: 'میزان پیشرفت پخش', shuffle: 'پخش تصادفی', repeat: 'تکرار', speed: 'سرعت پخش',
     queue: 'صف پخش', sleep: 'تایمر خواب', share: 'اشتراک‌گذاری قسمت', comments: 'دیدگاه‌ها',
-    mute: 'بی‌صدا کردن', volume: 'بلندی صدا', download: 'ذخیره برای گوش دادن آفلاین', downloaded: 'برای گوش دادن آفلاین ذخیره شده'
+    mute: 'بی‌صدا کردن', volume: 'بلندی صدا', download: 'ذخیره برای گوش دادن آفلاین', downloaded: 'برای گوش دادن آفلاین ذخیره شده',
+    noComments: 'هنوز دیدگاهی ثبت نشده.', listener: 'شنونده', signIn: 'برای دیدگاه وارد شوید', submit: 'ثبت در',
+    placeholder: 'نظرت درباره این لحظه چیست؟', retryWaveform: 'تلاش دوباره برای موج‌نما'
   }
 } as const;
 
 type Marker = { id: string; at: number; body?: string };
+type FullscreenComment = {
+  id: string;
+  timestampSeconds: number;
+  body: string;
+  anchorCurrent: boolean;
+  author: { id: string; profile?: { displayName?: string | null; handle?: string | null } | null };
+};
 
 function ProgressBar({
   current,
@@ -189,6 +201,13 @@ export function GlobalPlayer({ locale }: { locale: 'en' | 'fa' }) {
   const [offlineProgress, setOfflineProgress] = useState<number | null>(null);
   const [offlineReady, setOfflineReady] = useState(false);
   const [offlineError, setOfflineError] = useState('');
+  const [fullscreenComments, setFullscreenComments] = useState<FullscreenComment[]>([]);
+  const [fullscreenComment, setFullscreenComment] = useState('');
+  const [fullscreenCommentBusy, setFullscreenCommentBusy] = useState(false);
+  const [fullscreenCommentError, setFullscreenCommentError] = useState('');
+  const [waveformError, setWaveformError] = useState('');
+  const [waveformRetry, setWaveformRetry] = useState(0);
+  const commentsOpen = usePlayerStore((s) => s.commentsOpen);
   useEffect(() => setMounted(true), []);
 
   useEffect(() => {
@@ -213,9 +232,13 @@ export function GlobalPlayer({ locale }: { locale: 'en' | 'fa' }) {
     let attempts = 0;
     setWaveformPeaks([]);
     setWaveformStatus('loading');
+    setWaveformError('');
     const loadWaveform = async () => {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 8_000);
       try {
-        const response = await fetch(`${API}/catalog/episodes/${track.id}/waveform`);
+        const response = await fetch(`${API}/catalog/episodes/${track.id}/waveform`, { signal: controller.signal });
+        clearTimeout(timeout);
         if (!response.ok) throw new Error(`Waveform request failed (${response.status})`);
         const payload = await response.json() as { data?: { status?: string; peaks?: number[] } };
         if (cancelled) return;
@@ -226,22 +249,47 @@ export function GlobalPlayer({ locale }: { locale: 'en' | 'fa' }) {
         } else if (data?.status === 'pending') {
           setWaveformStatus('pending');
           attempts += 1;
-          if (attempts < 40) retryTimer = setTimeout(() => void loadWaveform(), 5_000);
-          else setWaveformStatus('unavailable');
+          if (attempts < 12) retryTimer = setTimeout(() => void loadWaveform(), 5_000);
+          else {
+            setWaveformStatus('unavailable');
+            setWaveformError('Waveform generation is taking longer than expected.');
+          }
         } else {
           setWaveformStatus('unavailable');
         }
-      } catch {
+      } catch (error) {
+        clearTimeout(timeout);
         if (!cancelled) {
           attempts += 1;
-          if (attempts < 8) { setWaveformStatus('pending'); retryTimer = setTimeout(() => void loadWaveform(), 5_000); }
-          else setWaveformStatus('unavailable');
+          if (attempts < 3) { setWaveformStatus('pending'); retryTimer = setTimeout(() => void loadWaveform(), 5_000); }
+          else {
+            setWaveformStatus('unavailable');
+            setWaveformError(error instanceof Error ? error.message : 'Waveform request failed.');
+          }
         }
       }
     };
     void loadWaveform();
     return () => { cancelled = true; if (retryTimer) clearTimeout(retryTimer); };
-  }, [track?.id]);
+  }, [track?.id, waveformRetry]);
+
+  useEffect(() => {
+    if (!track || !expanded || !commentsOpen) return;
+    let cancelled = false;
+    setFullscreenCommentError('');
+    fetch(`${API}/social/episodes/${encodeURIComponent(track.id)}/comments`)
+      .then((response) => {
+        if (!response.ok) throw new Error(`Comments request failed (${response.status})`);
+        return response.json() as Promise<{ data?: { items?: FullscreenComment[] } }>;
+      })
+      .then((body) => {
+        if (!cancelled) setFullscreenComments(body.data?.items ?? []);
+      })
+      .catch((error) => {
+        if (!cancelled) setFullscreenCommentError(error instanceof Error ? error.message : 'Unable to load comments.');
+      });
+    return () => { cancelled = true; };
+  }, [track?.id, expanded, commentsOpen]);
 
   useEffect(() => {
     let active = true;
@@ -303,11 +351,36 @@ export function GlobalPlayer({ locale }: { locale: 'en' | 'fa' }) {
   useEffect(() => {
     if (!expanded) return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') usePlayerStore.getState().setExpanded(false);
+      if (event.key === 'Escape') {
+        if (usePlayerStore.getState().commentsOpen) usePlayerStore.getState().setCommentsOpen(false);
+        else usePlayerStore.getState().setExpanded(false);
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [expanded]);
+
+  async function submitFullscreenComment(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!track || !user || !fullscreenComment.trim() || fullscreenCommentBusy) return;
+    setFullscreenCommentBusy(true);
+    setFullscreenCommentError('');
+    try {
+      await authenticatedRequest(`/social/episodes/${track.id}/comments`, {
+        method: 'POST',
+        body: JSON.stringify({ timestampSeconds: Math.floor(currentTime), body: fullscreenComment.trim() })
+      });
+      setFullscreenComment('');
+      const response = await fetch(`${API}/social/episodes/${encodeURIComponent(track.id)}/comments`);
+      if (!response.ok) throw new Error(`Comments request failed (${response.status})`);
+      const body = await response.json() as { data?: { items?: FullscreenComment[] } };
+      setFullscreenComments(body.data?.items ?? []);
+    } catch (error) {
+      setFullscreenCommentError(error instanceof Error ? error.message : 'Unable to submit comment.');
+    } finally {
+      setFullscreenCommentBusy(false);
+    }
+  }
 
   if (!mounted || !track || dismissed) return null;
 
@@ -385,6 +458,7 @@ export function GlobalPlayer({ locale }: { locale: 'en' | 'fa' }) {
               {error ? <p className="player-error" role="alert">{error}</p> : null}
               {offlineError ? <p className="player-error" role="alert">{offlineError}</p> : null}
               <p className="player-progress-caption">{waveformStatus === 'pending' || waveformStatus === 'loading' ? (t('preparingAudioWaveform')) : waveformStatus === 'ready' ? (t('audioWaveform')) : copy.noWave}</p>
+              {waveformError ? <button type="button" className="player-chip" onClick={() => setWaveformRetry((value) => value + 1)}>{copy.retryWaveform}</button> : null}
               <ProgressBar
                 current={currentTime}
                 duration={duration}
@@ -434,9 +508,6 @@ export function GlobalPlayer({ locale }: { locale: 'en' | 'fa' }) {
                   className="player-chip player-chip--mobile player-icon-only" title={copy.comments} aria-label={copy.comments}
                   onClick={() => {
                     usePlayerStore.getState().setCommentsOpen(true);
-                    if (window.location.pathname !== `/${locale}/episodes/${track.id}`) {
-                      router.push(`/${locale}/episodes/${track.id}`);
-                    }
                   }}
                 >
                   <MessageCircle size={14} />
@@ -499,6 +570,47 @@ export function GlobalPlayer({ locale }: { locale: 'en' | 'fa' }) {
                   ))}
                   {queue.length > 1 ? <li className="player-queue-footer"><button type="button" onClick={() => usePlayerStore.getState().clearQueue()}>{t('clearQueueKeepCurrent')}</button></li> : null}
                 </ol>
+              ) : null}
+              {expanded && commentsOpen ? (
+                <div className="player-fullscreen-comments" role="dialog" aria-modal="true" aria-label={copy.comments}>
+                  <button type="button" className="player-fullscreen-comments__backdrop" aria-label={copy.close} onClick={() => usePlayerStore.getState().setCommentsOpen(false)} />
+                  <section className="player-fullscreen-comments__sheet">
+                    <header>
+                      <strong>{copy.comments}</strong>
+                      <button type="button" className="player-icon-btn" aria-label={copy.close} onClick={() => usePlayerStore.getState().setCommentsOpen(false)}><X size={18} /></button>
+                    </header>
+                    <div className="player-fullscreen-comments__list">
+                      {fullscreenComments.length ? fullscreenComments.map((item) => (
+                        <button
+                          type="button"
+                          key={item.id}
+                          disabled={!item.anchorCurrent}
+                          onClick={() => {
+                            usePlayerStore.getState().seek(item.timestampSeconds);
+                            usePlayerStore.getState().setCommentsOpen(false);
+                          }}
+                        >
+                          <b>{formatClock(item.timestampSeconds)}</b>
+                          <span>{item.author.profile?.displayName || item.author.profile?.handle || copy.listener}</span>
+                          <p>{item.body}</p>
+                        </button>
+                      )) : <p className="player-hint">{copy.noComments}</p>}
+                    </div>
+                    {fullscreenCommentError ? <p className="player-error" role="alert">{fullscreenCommentError}</p> : null}
+                    <form className="player-fullscreen-comments__composer" onSubmit={(event) => void submitFullscreenComment(event)}>
+                      <textarea
+                        value={fullscreenComment}
+                        onChange={(event) => setFullscreenComment(event.target.value)}
+                        placeholder={copy.placeholder}
+                        disabled={!user || fullscreenCommentBusy}
+                      />
+                      <button type="submit" disabled={!user || fullscreenCommentBusy || !fullscreenComment.trim()}>
+                        {fullscreenCommentBusy ? <LoaderCircle size={15} className="player-spin" /> : null}
+                        {user ? copy.submit : copy.signIn}
+                      </button>
+                    </form>
+                  </section>
+                </div>
               ) : null}
             </div>
           </div>
